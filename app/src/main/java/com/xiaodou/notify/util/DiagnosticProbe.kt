@@ -167,7 +167,7 @@ object DiagnosticProbe {
         val topRinger = ringerStateText(ctx)
         val phoneIsSilent = isPhoneSilent(ctx)
         val headline = when {
-            phoneIsSilent -> "🔇 手机当前处于静音/低音量 —— 用设置页「恢复手机铃声」调回响铃（见 1.5 节）；本 App 不会主动静音"
+            phoneIsSilent -> "🔇 手机静音/低音量 —— 真凶看 1.6 黑匣子「来源」列 + 1.7 勿扰权限App名单；本 App 无勿扰权限、不会静音手机"
             !topListenerOn -> "❌ 通知使用权未授予 —— 去系统「通知使用权」打开小豆通知"
             !topConnected -> "❌ 假连接：权限已给，但监听服务没有真正连上系统"
             allowedEmpty -> "❌ 通知类型被系统判为空 —— 服务已连上但收不到任何通知，需卸载重装让系统重读配置"
@@ -212,6 +212,23 @@ object DiagnosticProbe {
         } else {
             trace.takeLast(20).forEach { sb.appendLine("  $it") }
         }
+        sb.appendLine()
+
+        // 1.7 勿扰权限持有者（v1.7.16：定位「删了日程仍被静音」的真凶）
+        // Android 的 DND 广播不带调用方，无法知道谁调的 setInterruptionFilter；
+        // 但能列出「持有勿扰访问权限」的全部 App——这些才有能力把手机静音。
+        sb.appendLine("【1.7 勿扰模式(DND)权限排查】")
+        val dnd = dndSnapshot(ctx)
+        sb.appendLine("  当前勿扰级别：${dnd.currentFilter}")
+        sb.appendLine("  本App是否持有勿扰权限：${dnd.selfGranted}（false=本App无权改勿扰，无法静音手机）")
+        sb.appendLine("  持有勿扰权限的App（${dnd.holders.size} 个，这些才可能静音手机）：")
+        if (dnd.holders.isEmpty()) {
+            sb.appendLine("    （读取为空或系统限制）")
+        } else {
+            dnd.holders.take(30).forEach { sb.appendLine("    · $it") }
+        }
+        sb.appendLine("  说明：勿扰权限即使撤了，已注册的自动规则仍可能留在系统里生效；")
+        sb.appendLine("  若上面出现 FilterBox/模式与日常程序等，去 设置→声音和振动→勿扰模式→日程表，逐条删除。")
         sb.appendLine()
 
         // 2. 权限状态
@@ -352,6 +369,40 @@ object DiagnosticProbe {
         val am = audioManager(ctx) ?: return "未知"
         "${am.getStreamVolume(stream)} / ${am.getStreamMaxVolume(stream)}"
     } catch (e: Exception) { "未知" }
+
+    private data class DndSnapshot(
+        val currentFilter: String,
+        val selfGranted: Boolean,
+        val holders: List<String>
+    )
+
+    /** 采集勿扰模式状态与「有能力改勿扰」的 App 名单（只读，不修改任何设置） */
+    private fun dndSnapshot(ctx: Context): DndSnapshot {
+        val nm = try { ctx.getSystemService(NotificationManager::class.java) } catch (e: Exception) { null }
+        val filter = try {
+            when (nm?.currentInterruptionFilter) {
+                NotificationManager.INTERRUPTION_FILTER_ALL -> "关闭(ALL) ✅"
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "仅优先(PRIORITY)"
+                NotificationManager.INTERRUPTION_FILTER_NONE -> "完全静音(NONE) 🔇"
+                NotificationManager.INTERRUPTION_FILTER_ALARMS -> "仅闹钟(ALARMS)"
+                NotificationManager.INTERRUPTION_FILTER_UNKNOWN, null -> "未知"
+                else -> "其它"
+            }
+        } catch (e: Exception) { "读取失败" }
+        val selfGranted = try { nm?.isNotificationPolicyAccessGranted == true } catch (e: Exception) { false }
+        val holders = try {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackagesHoldingPermissions(
+                arrayOf(android.Manifest.permission.ACCESS_NOTIFICATION_POLICY), 0
+            ).map { pi ->
+                val label = try {
+                    pi.applicationInfo?.loadLabel(ctx.packageManager)?.toString()
+                } catch (e: Exception) { null }
+                if (label.isNullOrBlank() || label == pi.packageName) pi.packageName else "$label (${pi.packageName})"
+            }.sorted()
+        } catch (e: Exception) { emptyList() }
+        return DndSnapshot(filter, selfGranted, holders)
+    }
 
     private fun exec(command: String): String {
         val process = Runtime.getRuntime().exec(command)
