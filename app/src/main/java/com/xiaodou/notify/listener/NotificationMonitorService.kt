@@ -16,6 +16,7 @@ import com.xiaodou.notify.data.NotificationEntity
 import com.xiaodou.notify.data.Result
 import com.xiaodou.notify.engine.ActionExecutor
 import com.xiaodou.notify.engine.FeedbackNoticeFilter
+import com.xiaodou.notify.engine.FoldedNoticeStore
 import com.xiaodou.notify.engine.MatchContext
 import com.xiaodou.notify.engine.RuleEngine
 import com.xiaodou.notify.engine.SpamScorer
@@ -274,7 +275,8 @@ class NotificationMonitorService : NotificationListenerService() {
             // 验证码/来电/媒体/常驻一律豁免，永不静默。
             if (app.prefs.sleepSilence && category !in setOf("code", "call", "media", "ongoing")) {
                 try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                dao.update(saved.copy(result = Result.RULE, filterReason = "睡眠静默（已静默消除）"))
+                foldAndRefresh(appName, finalTitle, "睡眠静默")
+                dao.update(saved.copy(result = Result.RULE, filterReason = "睡眠静默（已收纳）"))
                 return@launch
             }
 
@@ -292,7 +294,8 @@ class NotificationMonitorService : NotificationListenerService() {
             // 历史照常加密落库（上面已完成），只把这条从通知栏移除，其它通知与铃声不受影响。
             if (ActionExecutor.shouldSmartMute(applicationContext, pkg, category, app.prefs)) {
                 try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                dao.update(saved.copy(result = Result.RULE, filterReason = "智能静音（已静默消除）"))
+                foldAndRefresh(appName, finalTitle, "智能静音")
+                dao.update(saved.copy(result = Result.RULE, filterReason = "智能静音（已收纳）"))
                 return@launch
             }
 
@@ -326,7 +329,8 @@ class NotificationMonitorService : NotificationListenerService() {
                 val score = SpamScorer.score(finalTitle, finalText, pkg, model)
                 if (score >= app.prefs.aiThreshold) {
                     try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                    dao.update(saved.copy(result = Result.AI, score = score, filterReason = "AI 判定骚扰 $score%"))
+                    foldAndRefresh(appName, finalTitle, "AI 骚扰 $score%")
+                    dao.update(saved.copy(result = Result.AI, score = score, filterReason = "AI 判定骚扰 $score%（已收纳）"))
                 } else {
                     dao.update(saved.copy(score = score))
                 }
@@ -340,6 +344,17 @@ class NotificationMonitorService : NotificationListenerService() {
         }
     }
 
+
+    /**
+     * v1.7.17：把被静默消除的不重要通知收进「保护中」汇总通知。
+     * 失败绝不影响主流程；只写收纳元数据 + 刷新通知栏，不碰系统铃声。
+     */
+    private fun foldAndRefresh(appName: String, title: String, reason: String) {
+        try {
+            FoldedNoticeStore.add(applicationContext, appName, title, reason)
+            NotificationBridge.showFolded(applicationContext)
+        } catch (e: Exception) { }
+    }
 
     /** 滚动清理：按保留窗口与条数上限，最旧优先（FR-H1） */
     private suspend fun performRollingCleanup(app: XiaodouApp, total: Int) {

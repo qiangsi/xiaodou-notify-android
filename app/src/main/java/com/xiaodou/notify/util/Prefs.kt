@@ -353,6 +353,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_RINGER_TRACE_LOG, "") ?: ""
         set(value) = sp.edit().putString(KEY_RINGER_TRACE_LOG, value).apply()
 
+    /** v1.7.17 收纳盒：被静默消除的不重要通知元数据（时间|应用|标题|原因，环形 20 条） */
+    var foldedNotices: String
+        get() = sp.getString(KEY_FOLDED_NOTICES, "") ?: ""
+        set(value) = sp.edit().putString(KEY_FOLDED_NOTICES, value).apply()
+
     /** 本 App 自己写铃声的时刻（epoch ms），用于给黑匣子事件打「本App」标记；0=从未 */
     var selfRingerChangeAt: Long
         get() = sp.getLong(KEY_SELF_RINGER_CHANGE_AT, 0L)
@@ -433,6 +438,7 @@ class Prefs(context: Context) {
         private const val KEY_PROBE_LAST_AT = "probe_last_at"
         private const val KEY_PROBE_LOG = "probe_log"
         private const val KEY_RINGER_TRACE_LOG = "ringer_trace_log"
+        private const val KEY_FOLDED_NOTICES = "folded_notices"
         private const val KEY_SELF_RINGER_CHANGE_AT = "self_ringer_change_at"
         private const val KEY_PERF_TRACE = "perf_trace"
         private const val KEY_VIP_GUARD_ENABLED = "vip_guard_enabled"

@@ -45,6 +45,11 @@ class XiaodouApp : Application() {
         ThemeHelper.applyNightMode(prefs.themeMode)
         createChannels()
 
+        // v1.7.17：重启后恢复「保护中」收纳汇总通知（收纳盒持久化，通知栏被系统清掉后重建）
+        try {
+            com.xiaodou.notify.listener.NotificationBridge.showFolded(this)
+        } catch (e: Exception) { }
+
         // FR-E5：全局应用锁（所有页面统一拦截，退后台/锁屏即上锁）
         AppLockGuard.install(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -105,6 +110,13 @@ class XiaodouApp : Application() {
             val nm = getSystemService(NotificationManager::class.java)
             val channels = listOf(
                 NotificationChannel(CH_RESTORED, getString(R.string.channel_restored), NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(CH_GUARD, getString(R.string.channel_guard), NotificationManager.IMPORTANCE_LOW).apply {
+                    // v1.7.17「保护中」收纳通知：可展开看到折叠列表，但绝不响铃/振动。
+                    // IMPORTANCE_LOW 是「静默但可见可展开」级别；MIN 级会在通知栏收起、看不到 InboxStyle 详情。
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                },
                 NotificationChannel(CH_KEEP_ALIVE, getString(R.string.channel_keep_alive), NotificationManager.IMPORTANCE_MIN),
                 NotificationChannel(CH_SNOOZED, getString(R.string.channel_snoozed), NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CH_CALL_UI, getString(R.string.channel_call_ui), NotificationManager.IMPORTANCE_HIGH)
@@ -115,7 +127,8 @@ class XiaodouApp : Application() {
 
     companion object {
         const val CH_RESTORED = "restored"
-        const val CH_KEEP_ALIVE = "keep_alive"
+        const val CH_GUARD = "guard"          // v1.7.17「保护中」收纳通知：静默可展开
+        const val CH_KEEP_ALIVE = "keep_alive" // 保留兼容旧渠道（不再用于守护通知）
         const val CH_SNOOZED = "snoozed"
         const val CH_CALL_UI = "call_ui"
 

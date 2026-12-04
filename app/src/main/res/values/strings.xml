@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">小豆通知</string>
-    <string name="notification_service_label">小豆通知 · 通知监听</string>
+    <string name="notification_service_label">小豆通知 · 保护中</string>
+
+    <!-- v1.7.17 收纳通知：不重要通知折叠进一条汇总，不再是「监听」措辞 -->
+    <string name="folded_title">保护中 · 不重要通知已收纳</string>
+    <string name="folded_text">已收纳 %1$d 条 · 下拉展开查看</string>
+    <string name="folded_summary">共 %1$d 条 · 点开进历史看全部</string>
+    <string name="keep_alive_text">保护中 · 重要通知照常提醒 · 下拉可展开</string>
 
     <!-- 底部导航 -->
     <string name="tab_history">历史</string>
@@ -12,7 +18,8 @@
 
     <!-- 通知渠道 -->
     <string name="channel_restored">恢复的通知</string>
-    <string name="channel_keep_alive">监听保活</string>
+    <string name="channel_guard">保护中 · 收纳通知（静默可展开）</string>
+    <string name="channel_keep_alive">保护中 · 后台守护</string>
     <string name="channel_snoozed">推迟提醒</string>
     <string name="channel_call_ui">来电式强提醒</string>
 
@@ -113,7 +120,7 @@
     <string name="settings_enhance">通知增强</string>
     <string name="settings_undo">5 秒撤销按钮</string>
     <string name="settings_smart_mute">智能静音</string>
-    <string name="settings_smart_mute_desc">同一 App 短时间内频繁通知时，只把骚扰通知静默消除（不响铃、不弹窗），历史仍可查。不会改动手机铃声，来电、闹钟、其它 App 通知均不受影响。</string>
+    <string name="settings_smart_mute_desc">同一 App 短时间内频繁通知时，把骚扰通知折叠收纳到通知栏的「保护中」里（不响铃、不弹窗），点开即可查看，历史仍可查。不会改动手机铃声，来电、闹钟、其它 App 通知均不受影响。</string>
     <string name="settings_code_copy">验证码提取</string>
     <string name="settings_show_feedback">显示系统操作提示</string>
     <string name="settings_show_feedback_desc">截图、录屏、投屏等系统自动生成的提示默认隐藏；开启后可在历史与统计中查看</string>

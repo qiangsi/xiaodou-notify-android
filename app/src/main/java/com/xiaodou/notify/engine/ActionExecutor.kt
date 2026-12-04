@@ -45,18 +45,20 @@ object ActionExecutor {
                 ActionOutcome(false, Result.KEPT, "无法消除：缺少系统通知标识（旧版本记录）")
             } else {
                 NotificationBridge.cancel(key)
-                ActionOutcome(true, Result.RULE, "已消除")
+                foldIntoSummary(context, entity, decryptedTitle, "规则拦截")
+                ActionOutcome(true, Result.RULE, "已收纳")
             }
         }
         Actions.MUTE -> {
             // v1.7.12：静音 = 静默消除这一条通知，绝不改系统铃声（否则整台手机被静音）。
-            // 与 DISMISS 同样的机制，但结果记为 RULE，文案区分「已静默消除」。
+            // v1.7.17：消除后折叠进「保护中」汇总通知，用户看得见被收起了什么。
             val key = entity.sysKey
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "无法静默消除：缺少系统通知标识（旧版本记录）")
             } else {
                 NotificationBridge.cancel(key)
-                ActionOutcome(true, Result.RULE, "已静默消除该通知")
+                foldIntoSummary(context, entity, decryptedTitle, "规则静默")
+                ActionOutcome(true, Result.RULE, "已静默收纳")
             }
         }
         Actions.SNOOZE -> {
@@ -84,6 +86,14 @@ object ActionExecutor {
             ActionOutcome(ok, Result.KEPT, if (ok) "已转发" else "转发失败")
         }
         else -> ActionOutcome(false, Result.KEPT, "未知动作")
+    }
+
+    /** v1.7.17：规则消除后把这条通知收进「保护中」汇总，失败不影响主流程。 */
+    private fun foldIntoSummary(context: Context, entity: NotificationEntity, title: String, reason: String) {
+        try {
+            FoldedNoticeStore.add(context, entity.appName, title, reason)
+            NotificationBridge.showFolded(context)
+        } catch (e: Exception) { }
     }
 
     private fun snooze(context: Context, entity: NotificationEntity, param: String, title: String, text: String) {

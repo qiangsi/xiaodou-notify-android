@@ -1,5 +1,6 @@
 package com.xiaodou.notify.listener
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.R
+import com.xiaodou.notify.engine.FoldedNoticeStore
 import com.xiaodou.notify.ui.MainActivity
 
 /**
@@ -49,6 +51,65 @@ object NotificationBridge {
             .build()
         nm(context).notify("restored_$id".hashCode(), n)
     }
+
+    /**
+     * v1.7.17「保护中」守护通知：保活服务与收纳汇总共用同一条（id=1001），
+     * 避免通知栏出现两条常驻。无收纳时显示普通守护文案；有收纳时【下拉展开】即可看到
+     * 被折叠的不重要通知列表（InboxStyle 逐条展示时间 + 应用 + 标题）。
+     *
+     * 关键：用 CH_GUARD（IMPORTANCE_LOW）——静默不响铃不振动，但【可展开】。
+     * 之前用 IMPORTANCE_MIN 会让通知在通知栏收起、看不到 InboxStyle 详情，等于没折叠。
+     * setOngoing 只阻止侧滑清除，不影响下拉展开。内容已在别处加密落库，此处仅摘要。
+     * 本方法绝不写系统铃声。
+     */
+    fun guardNotification(context: Context): Notification {
+        val entries = FoldedNoticeStore.entries(context)
+        val openPi = PendingIntent.getActivity(
+            context, GUARD_NOTIFICATION_ID,
+            Intent(context, MainActivity::class.java).putExtra("open_history", true),
+            piFlagsCompat()
+        )
+        val builder = NotificationCompat.Builder(context, XiaodouApp.CH_GUARD)
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle(context.getString(R.string.folded_title))
+            .setContentText(
+                if (entries.isEmpty()) context.getString(R.string.keep_alive_text)
+                else context.getString(R.string.folded_text, entries.size)
+            )
+            .setContentIntent(openPi)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (entries.isNotEmpty()) {
+            val inbox = NotificationCompat.InboxStyle()
+            // 最近 8 条倒序展示（最新在最上），在通知栏下拉展开即可逐条看到被收纳的通知
+            entries.asReversed().take(8).forEach { e ->
+                val time = FoldedNoticeStore.formatTime(e.time)
+                inbox.addLine("$time  ${e.app}：${e.title}")
+            }
+            inbox.setSummaryText(context.getString(R.string.folded_summary, entries.size))
+            builder.setStyle(inbox)
+        }
+        return builder.build()
+    }
+
+    /** 收纳一条通知后刷新守护通知（仍是同一条 id=1001） */
+    fun showFolded(context: Context) {
+        nm(context).notify(GUARD_NOTIFICATION_ID, guardNotification(context))
+    }
+
+    fun clearFolded(context: Context) {
+        FoldedNoticeStore.clear(context)
+        showFolded(context)
+    }
+
+    private fun piFlagsCompat(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        else PendingIntent.FLAG_UPDATE_CURRENT
 
     /** 5 秒撤销按钮（FR-E1） */
     fun showUndo(context: Context, id: Long, title: String) {
@@ -124,4 +185,6 @@ object NotificationBridge {
             context.startActivity(intent)
         } catch (e: Exception) { }
     }
+
+    private const val GUARD_NOTIFICATION_ID = 1001
 }
