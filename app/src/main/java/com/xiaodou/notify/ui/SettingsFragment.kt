@@ -193,6 +193,13 @@ class SettingsFragment : Fragment() {
             refreshStatus()
         }
 
+        // v1.7.18 收纳模式：默认所有通知折叠进「保护中」，重要类豁免放行
+        binding.switchInboxMode.isChecked = prefs.inboxMode
+        binding.switchInboxMode.setOnCheckedChangeListener { _, c ->
+            prefs.inboxMode = c
+            refreshStatus()
+        }
+
         // v1.7.6 情景模式：动态文案 + 非默认场景主色高亮，让"正在生效"一眼可见
         fun refreshSceneLabel() {
             val name = com.xiaodou.notify.engine.SceneController.name(requireContext(), prefs.sceneMode)

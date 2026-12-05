@@ -188,6 +188,8 @@
     <string name="code_copied_toast">验证码已复制</string>
 
     <!-- 设置补充 -->
+    <string name="settings_inbox_mode">收纳模式（通知栏保持干净）</string>
+    <string name="settings_inbox_mode_desc">开启后，除验证码/来电/媒体/常驻和你守护、排除的应用外，所有通知默认折叠进「保护中」汇总，不再逐条出现在通知栏。关闭则只拦截营销骚扰。</string>
     <string name="settings_exclude_apps">排除应用</string>
     <string name="settings_exclude_desc">名单内 App 的通知不参与处理</string>
     <string name="settings_exclude_mode">排除的应用仍记录历史</string>

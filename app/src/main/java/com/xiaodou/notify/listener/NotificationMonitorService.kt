@@ -290,6 +290,18 @@ class NotificationMonitorService : NotificationListenerService() {
             // FR-E4 全局暂停过滤：仅记录，不执行任何规则/AI/静音
             if (app.prefs.filterPaused) return@launch
 
+            // v1.7.18 收纳模式（FilterBox 式白名单）：
+            // 开启后，除豁免类（验证码/来电/媒体/常驻）外，所有普通通知默认静默消除并折叠进
+            // 「保护中」汇总，通知栏保持干净。VIP 守护词 / 排除 App 已在上方提前放行。
+            // 放在规则/AI 之前——收纳模式下无需再逐条判定营销/骚扰，结果都是收进盒子。
+            // 关闭则回到原黑名单逻辑（继续往下走规则/AI/智能静音）。
+            if (app.prefs.inboxMode && category !in setOf("code", "call", "media", "ongoing")) {
+                try { cancelNotification(sbn.key) } catch (e: Exception) { }
+                foldAndRefresh(appName, finalTitle, "收纳模式")
+                dao.update(saved.copy(result = Result.RULE, filterReason = "已收纳（收纳模式）"))
+                return@launch
+            }
+
             // 2) 智能静音（FR-E2）：高频通知只静默消除「当前这一条」，绝不动系统铃声。
             // 历史照常加密落库（上面已完成），只把这条从通知栏移除，其它通知与铃声不受影响。
             if (ActionExecutor.shouldSmartMute(applicationContext, pkg, category, app.prefs)) {

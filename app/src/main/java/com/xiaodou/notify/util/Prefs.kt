@@ -261,6 +261,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_SLEEP_SILENCE, false)
         set(value) = sp.edit().putBoolean(KEY_SLEEP_SILENCE, value).apply()
 
+    /**
+     * v1.7.18「收纳模式」（FilterBox 式白名单）：开启后，除豁免类（验证码/来电/媒体/常驻/
+     * 系统反馈）与 VIP 守护词/排除 App 外，所有普通通知默认静默消除并折叠进「保护中」汇总，
+     * 通知栏保持干净。默认开启——用户要的就是通知栏不再罗列一堆不重要通知。
+     * 关闭后回到原来的黑名单逻辑（只拦营销/骚扰/高频）。
+     */
+    var inboxMode: Boolean
+        get() = sp.getBoolean(KEY_INBOX_MODE, true)
+        set(value) = sp.edit().putBoolean(KEY_INBOX_MODE, value).apply()
+
     // —— v1.7.5 待办收件箱：延迟/重要的通知集中处理（仅存通知 id，不含正文）——
     /** 待办通知 id 集合（逗号分隔）。正文仍加密存于通知表，这里只引用 id。 */
     var todoIds: String
@@ -439,6 +449,7 @@ class Prefs(context: Context) {
         private const val KEY_PROBE_LOG = "probe_log"
         private const val KEY_RINGER_TRACE_LOG = "ringer_trace_log"
         private const val KEY_FOLDED_NOTICES = "folded_notices"
+        private const val KEY_INBOX_MODE = "inbox_mode"
         private const val KEY_SELF_RINGER_CHANGE_AT = "self_ringer_change_at"
         private const val KEY_PERF_TRACE = "perf_trace"
         private const val KEY_VIP_GUARD_ENABLED = "vip_guard_enabled"
