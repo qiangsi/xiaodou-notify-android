@@ -93,7 +93,11 @@ class NotificationDetailActivity : AppCompatActivity() {
                 AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = label)
             )
             withContext(Dispatchers.Main) {
-                Toast.makeText(this@NotificationDetailActivity, R.string.marked_toast, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@NotificationDetailActivity,
+                    if (label == 0) R.string.marked_normal_toast else R.string.marked_toast,
+                    Toast.LENGTH_SHORT
+                ).show()
                 entity = app.database.notificationDao().getById(e.id)
                 entity?.let { render(it) }
             }

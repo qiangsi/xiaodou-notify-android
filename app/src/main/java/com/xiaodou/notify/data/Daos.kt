@@ -182,6 +182,10 @@ interface AiFeedbackDao {
     @Query("SELECT COUNT(*) FROM ai_feedback WHERE label = 0")
     suspend fun normalCount(): Int
 
+    /** 某 App 被标注为正常(label=0) / 骚扰(label=1) 的次数，用于收纳模式即时放行 */
+    @Query("SELECT COUNT(*) FROM ai_feedback WHERE packageName = :pkg AND label = :label")
+    suspend fun countByPackage(pkg: String, label: Int): Int
+
     @Query("SELECT * FROM ai_feedback ORDER BY id DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<AiFeedback>
 

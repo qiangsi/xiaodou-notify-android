@@ -55,6 +55,7 @@
     <string name="mark_spam">标记为骚扰</string>
     <string name="mark_normal">标记为正常</string>
     <string name="marked_toast">已标注，模型已更新</string>
+    <string name="marked_normal_toast">已学习：该应用后续通知将正常提醒，不再收纳</string>
     <string name="recalled_notice">该消息已被发送方撤回/删除，此处为送达时的内容快照。</string>
 
     <!-- 规则 -->

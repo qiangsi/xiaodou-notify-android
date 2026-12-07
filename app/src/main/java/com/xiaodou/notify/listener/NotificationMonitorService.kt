@@ -270,6 +270,18 @@ class NotificationMonitorService : NotificationListenerService() {
 
             if (excludedNoFilter) return@launch // 排除档位2：记录不过滤
 
+            // v1.7.19 学习放行：用户在详情页把某个 App 标注为「正常通知」后，
+            // 该 App 的后续通知直接放行，不再被收纳模式/睡眠静默/规则/AI 拦截。
+            // 之前标注只写入 ai_feedback 供 AI 打分消费（且需充电重建模型才生效），
+            // 而收纳模式在 AI 判定之前就 return，导致「标了正常，微信仍被折叠」。
+            // 这里即时查表，写标注即刻生效；骚扰标注反超时自动撤销放行。
+            val normalHits = app.database.aiFeedbackDao().countByPackage(pkg, 0)
+            val spamHits = app.database.aiFeedbackDao().countByPackage(pkg, 1)
+            if (normalHits > 0 && normalHits >= spamHits) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
+                return@launch
+            }
+
             // v1.7.12 睡眠场景静默：只把这条通知从通知栏静默消除，不改系统铃声。
             // 必须放在 filterPaused 之前（睡眠场景同时开着暂停过滤）；VIP 守护词已在上方穿透。
             // 验证码/来电/媒体/常驻一律豁免，永不静默。
