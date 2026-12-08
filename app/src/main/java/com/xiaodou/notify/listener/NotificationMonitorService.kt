@@ -131,6 +131,10 @@ class NotificationMonitorService : NotificationListenerService() {
         /** 验证码识别正则：6~8 位数字（可含字母），独立成词或紧邻「验证码/.code」上下文 */
         private val CODE_PATTERN = Regex("(?<![A-Za-z0-9])([A-Z0-9]{4,8}|\\d{4,8})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
         private val CODE_HINT = listOf("验证码", "校验码", "动态码", "code", "取件码", "取件")
+
+        /** v1.7.20：滚动清理节流——避免每条通知都让 Room invalidate 整张 notifications 表 */
+        @Volatile
+        private var lastCleanupAt = 0L
     }
 
     override fun onCreate() {
@@ -245,8 +249,8 @@ class NotificationMonitorService : NotificationListenerService() {
             // FR-E4：通知落库后主动刷新桌面小部件统计
             try { XiaodouWidgetProvider.refreshAll(applicationContext) } catch (e: Exception) { }
 
-            // FR-H1 滚动清理：最旧优先
-            try { performRollingCleanup(app, dao.countAll()) } catch (e: Exception) { }
+            // FR-H1 滚动清理：最旧优先（v1.7.20 起降频到 5 分钟一次，函数内部自行 countAll）
+            try { performRollingCleanup(app) } catch (e: Exception) { }
 
             // v1.6.0 重要通知守护（Pro）：命中守护词的通知强制保留，
             // 跳过规则匹配、AI 打分、智能静音等一切可能误杀的环节。
@@ -380,9 +384,19 @@ class NotificationMonitorService : NotificationListenerService() {
         } catch (e: Exception) { }
     }
 
-    /** 滚动清理：按保留窗口与条数上限，最旧优先（FR-H1） */
-    private suspend fun performRollingCleanup(app: XiaodouApp, total: Int) {
+    /**
+     * 滚动清理：按保留窗口与条数上限，最旧优先（FR-H1）。
+     * v1.7.20：原实现每条通知都执行 countAll + deleteBefore，而 DELETE 即使删 0 行
+     * 也会让 Room invalidate 整张 notifications 表，历史页 observeAll 全表 Flow 随即
+     * 重发一次；收纳模式下每条通知还会 insert + update，等于一次通知触发 3~4 次
+     * 全量重算，滑动直接掉帧。改为 5 分钟最多一次：口径与功能不变，只是降频。
+     */
+    private suspend fun performRollingCleanup(app: XiaodouApp) {
+        val now = System.currentTimeMillis()
+        if (now - lastCleanupAt < 5 * 60_000L) return
+        lastCleanupAt = now
         val dao = app.database.notificationDao()
+        val total = dao.countAll()
         // v1.5.0 Pro 门控：免费版历史上限 5000 条 / 30 天，Pro 放开到用户设定值
         val isPro = ProHelper.isActive(app.prefs)
         val max = if (isPro) {
@@ -470,13 +484,13 @@ class NotificationMonitorService : NotificationListenerService() {
         // FR-H5：通知到达时已快照落库，移除后历史仍可查看。
         // 系统不提供可靠的「发送方撤回」判定，故统一如实标记为「已离开通知栏」，
         // 不虚构「已被撤回」结论（符合 PRD 不夸大能力边界）。
+        // v1.7.20：改用 SQL 精确定位 id，不再为每条移除事件拉取 300 行含密文实体。
         val app = applicationContext as? XiaodouApp ?: return
         app.appScope.launch {
             val dao = app.database.notificationDao()
-            val entity = dao.recent(300).firstOrNull {
-                it.sysKey == sbn.key || (it.packageName == sbn.packageName && it.timestamp == sbn.postTime)
-            }
-            entity?.let { dao.setRemovedReason(it.id, "left_notification_shade") }
+            val id = dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).firstOrNull()
+                ?: return@launch
+            dao.setRemovedReason(id, "left_notification_shade")
         }
     }
 }

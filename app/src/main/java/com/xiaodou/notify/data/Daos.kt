@@ -43,6 +43,14 @@ interface NotificationDao {
     @Query("UPDATE notifications SET removedReason = :reason WHERE id = :id")
     suspend fun setRemovedReason(id: Long, reason: String)
 
+    /**
+     * v1.7.20：按 sysKey 或「包名 + postTime」精确定位一条通知的 id。
+     * 旧实现为每条移除事件取回最近 300 行完整实体（含 Base64 密文）再内存匹配，
+     * 在收纳模式下（每条通知都会被消除）IO 与 GC 压力被成倍放大。
+     */
+    @Query("SELECT id FROM notifications WHERE sysKey = :key OR (packageName = :pkg AND timestamp = :postTime) ORDER BY timestamp DESC LIMIT 1")
+    suspend fun findIdForRemoved(key: String, pkg: String, postTime: Long): List<Long>
+
     @Query("SELECT COUNT(*) FROM notifications")
     suspend fun countAll(): Int
 

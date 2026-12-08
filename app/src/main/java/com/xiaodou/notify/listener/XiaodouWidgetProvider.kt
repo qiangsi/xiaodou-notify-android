@@ -33,14 +33,15 @@ class XiaodouWidgetProvider : AppWidgetProvider() {
             ACTION_TOGGLE -> {
                 val app = context.applicationContext as? XiaodouApp ?: return
                 app.prefs.filterPaused = !app.prefs.filterPaused
-                refreshAll(context)
+                refreshAll(context, force = true)
             }
             ACTION_SCENE -> {
                 val app = context.applicationContext as? XiaodouApp ?: return
                 com.xiaodou.notify.engine.SceneController.next(context, app.prefs)
-                refreshAll(context)
+                refreshAll(context, force = true)
             }
-            ACTION_REFRESH -> refreshAll(context)
+            // v1.7.20：外部/旧版残留的刷新广播，直接更新一次即可（refreshAll 已不再发广播）
+            ACTION_REFRESH -> refreshAll(context, force = true)
         }
     }
 
@@ -49,17 +50,30 @@ class XiaodouWidgetProvider : AppWidgetProvider() {
         const val ACTION_SCENE = "com.xiaodou.notify.widget.SCENE"
         const val ACTION_REFRESH = "com.xiaodou.notify.widget.REFRESH"
 
-        /** 主动请求刷新所有小部件（通知落库后、设置变更后调用） */
-        fun refreshAll(context: Context) {
+        private const val REFRESH_THROTTLE_MS = 1500L
+
+        @Volatile
+        private var lastRefreshAt = 0L
+
+        /**
+         * 主动刷新所有小部件（通知落库后、设置变更后调用）。
+         *
+         * v1.7.20 关键修复：旧实现发一条 ACTION_REFRESH 广播，而 onReceive 收到
+         * ACTION_REFRESH 后又调 refreshAll() → 再发一条 ACTION_REFRESH……只要用户
+         * 桌面上有小部件，这就是一条永不停止的广播链：每条通知都会启动一次，
+         * 每次都做 AppWidgetManager IPC + PendingIntent 构造 + 两次数据库统计，
+         * 持续抢占主线程，正是「滑动历史又卡了」的隐藏元凶。
+         * 现在改为直接遍历 widget 更新，不再自我广播；并对高频通知做 1.5s 节流
+         *（用户手动点开关/切场景传 force=true 立即刷新）。
+         */
+        fun refreshAll(context: Context, force: Boolean = false) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!force && now - lastRefreshAt < REFRESH_THROTTLE_MS) return
+            lastRefreshAt = now
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, XiaodouWidgetProvider::class.java))
             if (ids.isEmpty()) return
-            val intent = Intent(context, XiaodouWidgetProvider::class.java).apply { action = ACTION_REFRESH }
-            val pi = PendingIntent.getBroadcast(
-                context, 0, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            pi.send()
+            ids.forEach { updateWidget(context, mgr, it) }
         }
 
         /** 按用户设置的深浅模式给 RemoteViews 着色，避免与 App 内主题不一致。 */

@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.google.android.material.chip.Chip
 import com.google.android.material.datepicker.MaterialDatePicker
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -23,7 +24,9 @@ import com.xiaodou.notify.util.PerfTracer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -43,6 +46,11 @@ class HistoryFragment : Fragment() {
     private var searchJob: Job? = null
     /** 列表重算任务：新请求取消旧请求，避免搜索/筛选快速切换时旧结果覆盖新结果 */
     private var applyJob: Job? = null
+    /**
+     * v1.7.20：每次重算的自增序号。只提交最新一次结果，避免旧的后台任务算完后
+     * 仍挤进主线程队列 dispatchUpdatesTo，造成滑动中列表反复重排/动画抖动。
+     */
+    private var applySeq = 0L
 
     // 时间轴与多维筛选
     private var selectedDay: String? = null // yyyy-MM-dd
@@ -78,6 +86,12 @@ class HistoryFragment : Fragment() {
         }
         binding.recycler.layoutManager = LinearLayoutManager(requireContext())
         binding.recycler.adapter = adapter
+        // v1.7.20 滑动流畅度：固定尺寸 + 扩大 ViewHolder 缓存，减少高速滑动时反复 inflate 卡片；
+        // 关闭 change 动画，避免每次数据重发都触发整屏 item 动画。
+        binding.recycler.setHasFixedSize(true)
+        binding.recycler.setItemViewCacheSize(12)
+        binding.recycler.recycledViewPool.setMaxRecycledViews(NotificationAdapter.TYPE_ENTRY, 24)
+        (binding.recycler.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -134,11 +148,15 @@ class HistoryFragment : Fragment() {
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
-            app!!.database.notificationDao().observeAll().collectLatest { list ->
-                PerfTracer.event("observeAll-emit", "rows=${list.size}")
-                all = list
-                applyList()
-            }
+            app!!.database.notificationDao().observeAll()
+                // v1.7.20：收纳模式下每条通知会 insert + update（+ 移除标记），
+                // 全表 Flow 高频重发。conflate 只保留最新快照，collectLatest 取消旧重算。
+                .conflate()
+                .collectLatest { list ->
+                    PerfTracer.event("observeAll-emit", "rows=${list.size}")
+                    all = list
+                    applyList()
+                }
         }
     }
 
@@ -212,11 +230,16 @@ class HistoryFragment : Fragment() {
 
     /**
      * 列表重算：筛选 / 解密 / 分组排序全部放到 Dispatchers.Default 后台线程，
-     * 只把最终渲染结果切回主线程。P0-1 性能修复——旧实现在主线程逐条 filter + AES 解密，
-     * 数据量大时切页与搜索必然掉帧。
+     * 只把最终渲染结果切回主线程。
+     *
+     * v1.7.20：在几个阶段之间插入 ensureActive() 取消检查点——旧实现整段是纯 CPU
+     * 计算、没有挂起点，cancel() 打断不了正在跑的重算，通知密集时多个全量重算
+     * 并发堆满 Default 线程池，主线程渲染拿不到 CPU。现在被取消的任务会尽早退出；
+     * 再配合 applySeq，只让最新一次结果提交到主线程。
      */
     private fun applyList() {
         applyJob?.cancel()
+        val seq = ++applySeq
         // 捕获本次请求的参数快照，避免计算期间被后续交互改写
         val snapshot = all
         val currentFilter = filter
@@ -247,28 +270,40 @@ class HistoryFragment : Fragment() {
             if (currentKeyword.isNotEmpty()) {
                 val kw = currentKeyword.lowercase()
                 list = list.filter { item ->
+                    // 一次解密同时复用标题与正文，避免对同一条走两次缓存查询/解密
+                    val (title, text) = DecryptCache.plain(item)
                     item.appName.lowercase().contains(kw) ||
                     item.packageName.lowercase().contains(kw) ||
-                    DecryptCache.plain(item).first.lowercase().contains(kw) ||
-                    DecryptCache.plain(item).second.lowercase().contains(kw) ||
+                    title.lowercase().contains(kw) ||
+                    text.lowercase().contains(kw) ||
                     (item.filterReason ?: "").lowercase().contains(kw) // 按命中规则/原因搜索
                 }
             }
+            ensureActive()
 
-            // 概览计数（FR-H7）：基于当前可见全量数据实时统计，默认不含被隐藏的系统操作提示
-            val kept = scopeAll.count { it.result == Result.KEPT }
-            val filtered = scopeAll.count { it.result != Result.KEPT }
-            val learned = scopeAll.count { it.marked != null }
-            val todoCount = scopeAll.count { todoIds.contains(it.id) }
+            // 概览计数（FR-H7）：一次遍历算完四个数，避免四次全表 count
+            var kept = 0
+            var filtered = 0
+            var learned = 0
+            var todoCount = 0
+            for (e in scopeAll) {
+                if (e.result == Result.KEPT) kept++ else filtered++
+                if (e.marked != null) learned++
+                if (todoIds.contains(e.id)) todoCount++
+            }
+            ensureActive()
 
-            // 时间轴分组与 DiffUtil 差异计算同样在后台完成（原实现都在 Main 线程，数据量大时掉帧）
+            // 时间轴分组（含后台预解密）与 DiffUtil 差异计算同样在后台完成
             val grouped = NotificationAdapter.group(list, groupByDay = currentDay == null)
+            ensureActive()
             val diff = adapter.computeDiff(grouped)
+            ensureActive()
 
             PerfTracer.event("applyList-compute", "${String.format("%.1f", (System.nanoTime() - t0) / 1_000_000f)} ms")
 
             withContext(Dispatchers.Main) {
-                if (!isAdded || _binding == null) return@withContext
+                // 只提交最新一次结果，过期 diff 直接丢弃（防止 RecyclerView 状态错乱）
+                if (seq != applySeq || !isAdded || _binding == null) return@withContext
                 adapter.applyDiff(grouped, diff)
                 binding.tvCount.text = getString(
                     R.string.history_count_summary, kept, filtered, learned
