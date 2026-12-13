@@ -363,6 +363,15 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_RINGER_TRACE_LOG, "") ?: ""
         set(value) = sp.edit().putString(KEY_RINGER_TRACE_LOG, value).apply()
 
+    /**
+     * v1.7.21：通知渠道创建版本。ROM（尤其三星/华为）上 createNotificationChannel
+     * 是跨进程 Binder 调用，5 个渠道每次冷启动都重建会明显拖慢启动。
+     * 渠道创建后系统永久持久化，只需在「新增/改动渠道」时重建一次。
+     */
+    var channelsVersion: Int
+        get() = sp.getInt(KEY_CHANNELS_VERSION, 0)
+        set(value) = sp.edit().putInt(KEY_CHANNELS_VERSION, value).apply()
+
     /** v1.7.17 收纳盒：被静默消除的不重要通知元数据（时间|应用|标题|原因，环形 20 条） */
     var foldedNotices: String
         get() = sp.getString(KEY_FOLDED_NOTICES, "") ?: ""
@@ -449,6 +458,7 @@ class Prefs(context: Context) {
         private const val KEY_PROBE_LOG = "probe_log"
         private const val KEY_RINGER_TRACE_LOG = "ringer_trace_log"
         private const val KEY_FOLDED_NOTICES = "folded_notices"
+        private const val KEY_CHANNELS_VERSION = "channels_version"
         private const val KEY_INBOX_MODE = "inbox_mode"
         private const val KEY_SELF_RINGER_CHANGE_AT = "self_ringer_change_at"
         private const val KEY_PERF_TRACE = "perf_trace"

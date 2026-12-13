@@ -45,10 +45,11 @@ class XiaodouApp : Application() {
         ThemeHelper.applyNightMode(prefs.themeMode)
         createChannels()
 
-        // v1.7.17：重启后恢复「保护中」收纳汇总通知（收纳盒持久化，通知栏被系统清掉后重建）
-        try {
-            com.xiaodou.notify.listener.NotificationBridge.showFolded(this)
-        } catch (e: Exception) { }
+        // v1.7.21：重启后恢复「保护中」收纳汇总通知。notify() 是跨进程 Binder 调用，
+        // 三星/华为上冷启动期间代价明显，挪到后台线程，不阻塞首帧。
+        appScope.launch {
+            try { com.xiaodou.notify.listener.NotificationBridge.showFolded(this@XiaodouApp) } catch (e: Exception) { }
+        }
 
         // FR-E5：全局应用锁（所有页面统一拦截，退后台/锁屏即上锁）
         AppLockGuard.install(this)
@@ -62,8 +63,10 @@ class XiaodouApp : Application() {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
 
-        // 保活看门狗：任务被划掉或进程被回收后仍可恢复前台服务
-        KeepAliveJobService.schedule(this)
+        // v1.7.21：JobScheduler.schedule 是跨进程调用，同样挪后台，不阻塞冷启动
+        appScope.launch {
+            try { KeepAliveJobService.schedule(this@XiaodouApp) } catch (e: Exception) { }
+        }
 
         // 首次安装种入开箱即用的默认规则：不这样做的话，新用户装上看不到任何拦截效果
         seedDefaultRulesIfNeeded()
@@ -105,8 +108,16 @@ class XiaodouApp : Application() {
         }
     }
 
+    /**
+     * v1.7.21：渠道只在版本变化时创建一次。
+     * 三星/华为等 ROM 上 createNotificationChannel 是重量级跨进程调用，
+     * 旧实现每次冷启动都重建 5 个渠道，是启动慢的直接原因之一。
+     * 渠道信息由系统持久化，升级新增渠道时递增 CHANNELS_VERSION 即可。
+     */
     private fun createChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (prefs.channelsVersion >= CHANNELS_VERSION) return
+        try {
             val nm = getSystemService(NotificationManager::class.java)
             val channels = listOf(
                 NotificationChannel(CH_RESTORED, getString(R.string.channel_restored), NotificationManager.IMPORTANCE_HIGH),
@@ -122,6 +133,9 @@ class XiaodouApp : Application() {
                 NotificationChannel(CH_CALL_UI, getString(R.string.channel_call_ui), NotificationManager.IMPORTANCE_HIGH)
             )
             channels.forEach { nm.createNotificationChannel(it) }
+            prefs.channelsVersion = CHANNELS_VERSION
+        } catch (e: Exception) {
+            // 极端 ROM 上创建失败不阻断启动；下次启动会重试
         }
     }
 
@@ -131,6 +145,9 @@ class XiaodouApp : Application() {
         const val CH_KEEP_ALIVE = "keep_alive" // 保留兼容旧渠道（不再用于守护通知）
         const val CH_SNOOZED = "snoozed"
         const val CH_CALL_UI = "call_ui"
+
+        /** 渠道结构版本：新增/修改渠道时 +1，触发一次重建（当前 1 = v1.7.21 起托管） */
+        private const val CHANNELS_VERSION = 1
 
         lateinit var instance: XiaodouApp
             private set

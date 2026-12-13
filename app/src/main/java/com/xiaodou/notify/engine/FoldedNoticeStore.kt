@@ -41,6 +41,20 @@ object FoldedNoticeStore {
 
     fun entries(ctx: Context): List<Entry> = load(ctx)
 
+    /**
+     * v1.7.21：按应用聚合。用户要的是「同一个应用的通知折叠成一组，点进去倒序看」，
+     * 而不是把每条通知在通知栏里逐条罗列。每组按最新一条的时间倒序排列（最新应用在最上）。
+     */
+    data class AppGroup(val app: String, val entries: List<Entry>) {
+        val count: Int get() = entries.size
+        val latestTime: Long get() = entries.maxOf { it.time }
+    }
+
+    fun grouped(ctx: Context): List<AppGroup> =
+        load(ctx).groupBy { it.app }
+            .map { (app, list) -> AppGroup(app, list.sortedByDescending { it.time }) }
+            .sortedByDescending { it.latestTime }
+
     /** 收纳一条通知，返回当前总数 */
     fun add(ctx: Context, app: String, title: String, reason: String): Int {
         val safeApp = app.replace(SEP, " ").replace('\n', ' ').take(40)

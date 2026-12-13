@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.util.Prefs
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,7 +63,11 @@ object RingerTrace {
             }
             receiver = r
             installed = true
-            prefs(app)?.appendRingerTrace("【黑匣子已启动】当前模式=${modeName(lastMode)} ${nowText()}")
+            // v1.7.21：冷启动不写 SP（xiaodou_prefs 含铃声日志等大字符串，首次加载+写回有开销）。
+            // 广播已注册完成，日志晚一帧写不影响抓变化。
+            (app as? com.xiaodou.notify.XiaodouApp)?.appScope?.launch {
+                prefs(app)?.appendRingerTrace("【黑匣子已启动】当前模式=${modeName(lastMode)} ${nowText()}")
+            }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "install failed: ${e.javaClass.simpleName}")
         }

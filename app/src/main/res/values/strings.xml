@@ -7,6 +7,12 @@
     <string name="folded_title">保护中 · 不重要通知已收纳</string>
     <string name="folded_text">已收纳 %1$d 条 · 下拉展开查看</string>
     <string name="folded_summary">共 %1$d 条 · 点开进历史看全部</string>
+    <string name="folded_detail_title">被收纳的通知</string>
+    <string name="folded_detail_hint">同一应用的通知已折叠为一组，点应用名展开，按时间从新到旧排列</string>
+    <string name="folded_detail_empty">暂无被收纳的通知</string>
+    <string name="folded_group_header">%1$s · %2$d 条 ▾</string>
+    <string name="folded_group_entry">%1$s　%2$s</string>
+    <string name="folded_group_summary">共 %1$d 条 · %2$d 个应用</string>
     <string name="keep_alive_text">保护中 · 重要通知照常提醒 · 下拉可展开</string>
 
     <!-- 底部导航 -->

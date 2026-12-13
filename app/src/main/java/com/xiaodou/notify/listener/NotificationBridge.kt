@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.R
 import com.xiaodou.notify.engine.FoldedNoticeStore
+import com.xiaodou.notify.ui.FoldedNoticesActivity
 import com.xiaodou.notify.ui.MainActivity
 
 /**
@@ -64,9 +65,10 @@ object NotificationBridge {
      */
     fun guardNotification(context: Context): Notification {
         val entries = FoldedNoticeStore.entries(context)
+        val groups = FoldedNoticeStore.grouped(context)
         val openPi = PendingIntent.getActivity(
             context, GUARD_NOTIFICATION_ID,
-            Intent(context, MainActivity::class.java).putExtra("open_history", true),
+            Intent(context, FoldedNoticesActivity::class.java),
             piFlagsCompat()
         )
         val builder = NotificationCompat.Builder(context, XiaodouApp.CH_GUARD)
@@ -74,7 +76,7 @@ object NotificationBridge {
             .setContentTitle(context.getString(R.string.folded_title))
             .setContentText(
                 if (entries.isEmpty()) context.getString(R.string.keep_alive_text)
-                else context.getString(R.string.folded_text, entries.size)
+                else context.getString(R.string.folded_group_summary, entries.size, groups.size)
             )
             .setContentIntent(openPi)
             .setOngoing(true)
@@ -83,14 +85,14 @@ object NotificationBridge {
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        if (entries.isNotEmpty()) {
+        if (groups.isNotEmpty()) {
+            // v1.7.21：按应用折叠——同一应用只占一行「应用 · N 条」，不再逐条罗列。
+            // 想看具体通知（组内倒序）点开通知进 FoldedNoticesActivity。
             val inbox = NotificationCompat.InboxStyle()
-            // 最近 8 条倒序展示（最新在最上），在通知栏下拉展开即可逐条看到被收纳的通知
-            entries.asReversed().take(8).forEach { e ->
-                val time = FoldedNoticeStore.formatTime(e.time)
-                inbox.addLine("$time  ${e.app}：${e.title}")
+            groups.take(8).forEach { g ->
+                inbox.addLine(context.getString(R.string.folded_group_header, g.app, g.count))
             }
-            inbox.setSummaryText(context.getString(R.string.folded_summary, entries.size))
+            inbox.setSummaryText(context.getString(R.string.folded_text, entries.size))
             builder.setStyle(inbox)
         }
         return builder.build()

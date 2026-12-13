@@ -23,8 +23,13 @@ object ThemeHelper {
     /** 配色总数，供设置页与索引裁剪共用，避免各处硬编码范围漂移 */
     const val COLOR_COUNT = 7
 
+    /** 上次已应用的模式；同值重复调用在部分 ROM 上会触发无谓的配置检查/重建 */
+    private var appliedMode: Int? = null
+
     /** 把 Prefs 的深浅模式应用到全局（Activity 重建后生效） */
     fun applyNightMode(mode: Int) {
+        if (appliedMode == mode) return
+        appliedMode = mode
         val delegateMode = when (mode) {
             MODE_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
             MODE_DARK -> AppCompatDelegate.MODE_NIGHT_YES

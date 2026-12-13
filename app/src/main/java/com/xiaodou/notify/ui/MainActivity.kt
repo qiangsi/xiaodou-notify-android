@@ -20,6 +20,7 @@ import com.xiaodou.notify.listener.NotificationMonitorService
 import com.xiaodou.notify.util.PerfTracer
 import com.xiaodou.notify.util.ThemeHelper
 import com.xiaodou.notify.util.hasPostNotificationPermission
+import com.xiaodou.notify.util.invalidateListenerCache
 import com.xiaodou.notify.util.isListenerEnabled
 import com.xiaodou.notify.util.openListenerSettings
 import kotlinx.coroutines.launch
@@ -55,8 +56,10 @@ class MainActivity : AppCompatActivity() {
     private val listenerSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        // 从系统设置返回：先收掉发起跳转时的引导框，再按最新权限状态复核
+        // 从系统设置返回：先收掉引导框，再强制失效权限缓存（v1.7.21）后复核，
+        // 否则 2 秒缓存会把刚授予的权限判成未授予。
         dismissPermissionDialog()
+        invalidateListenerCache()
         syncPermissionState(recheckDelayed = true)
     }
 
@@ -248,6 +251,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_POST_NOTIFICATIONS) return
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        invalidateListenerCache()
         if (granted && !isListenerEnabled(this) && permissionDialog?.isShowing == true) {
             // 用户在系统「通知」弹窗点了允许：不让首启引导框继续滞留。
             // 尚未开启的「通知使用权」改由设置页入口 + 历史空态提示，不阻塞使用。

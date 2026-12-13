@@ -111,6 +111,7 @@
 
         <activity android:name=".ui.RuleEditActivity" android:exported="false" />
         <activity android:name=".ui.NotificationDetailActivity" android:exported="false" />
+        <activity android:name=".ui.FoldedNoticesActivity" android:exported="false" />
         <activity android:name=".ui.DiagnosticActivity" android:exported="false" />
         <activity android:name=".ui.CodeVaultActivity" android:exported="false" />
 
