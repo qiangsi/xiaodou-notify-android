@@ -132,6 +132,45 @@ class NotificationMonitorService : NotificationListenerService() {
         private val CODE_PATTERN = Regex("(?<![A-Za-z0-9])([A-Z0-9]{4,8}|\\d{4,8})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
         private val CODE_HINT = listOf("验证码", "校验码", "动态码", "code", "取件码", "取件")
 
+        /**
+         * v1.7.22 短信识别：系统短信 App 包名（各大 ROM）。
+         * 用 Telephony.Sms.getDefaultSmsPackage 拿默认短信应用作为首选，拿不到时用这份白名单兜底。
+         */
+        private val SMS_APP_PACKAGES = setOf(
+            "com.android.messaging", "com.google.android.apps.messaging",
+            "com.android.mms", "com.samsung.android.mms", "com.samsung.android.messaging",
+            "com.miui.mms", "com.coloros.mms", "com.oppo.mms", "com.vivo.mms",
+            "com.huawei.mms", "com.android.mms.service", "com.qiku.mms"
+        )
+
+        /** 营销短信特征词：命中即判营销（与 SpamScorer 营销词表独立，短信场景更侧重退订/链接/推广口径） */
+        private val SMS_MARKETING_HINT = listOf(
+            "退订", "回T退", "回N退", "回复TD", "回复退订", "点击链接", "点击查看详情",
+            "免费领取", "恭喜您获得", "中奖", "限时抢购", "秒杀", "特价", "优惠", "促销",
+            "推广", "广告", "营销", "返现", "返利", "贷款", "额度提升", "博彩", "彩票"
+        )
+
+        /** 判断是否为短信类通知：默认短信应用包名优先，白名单兜底 */
+        fun isSmsPackage(ctx: Context, pkg: String): Boolean {
+            if (SMS_APP_PACKAGES.any { pkg == it || pkg.startsWith(it + ".") }) return true
+            return try {
+                android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) == pkg
+            } catch (e: Exception) { false }
+        }
+
+        /**
+         * 营销短信判定：先看发送方号码特征（106/95 企业通道、纯数字长号），
+         * 再看正文营销词。二者命中其一即判营销。
+         */
+        fun isMarketingSms(sender: String, body: String): Boolean {
+            val who = sender.trim().replace(Regex("[\\s\\-()（）]"), "")
+            // 106/95 开头的企业短信通道，或 8 位以上纯数字短号（营销短信常见发送方）
+            if (Regex("^(106|95)\\d{4,}$").matches(who)) return true
+            if (who.length >= 8 && who.all { it.isDigit() }) return true
+            val all = "$sender $body"
+            return SMS_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }
+        }
+
         /** v1.7.20：滚动清理节流——避免每条通知都让 Room invalidate 整张 notifications 表 */
         @Volatile
         private var lastCleanupAt = 0L
@@ -283,6 +322,21 @@ class NotificationMonitorService : NotificationListenerService() {
             val spamHits = app.database.aiFeedbackDao().countByPackage(pkg, 1)
             if (normalHits > 0 && normalHits >= spamHits) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
+                return@launch
+            }
+
+            // v1.7.22 短信分流：普通短信正常提醒（不折叠），营销短信静默消除进收纳盒。
+            // 放在学习放行之后、睡眠静默之前——用户标注为正常的短信 App 已在上面放行；
+            // 普通短信要穿透收纳模式/智能静音/规则/AI，必须在此处提前 return。
+            // 营销短信走与收纳模式相同的静默消除链路，不碰系统铃声。
+            if (category != "code" && category != "call" && isSmsPackage(applicationContext, pkg)) {
+                if (isMarketingSms(finalTitle, finalText)) {
+                    try { cancelNotification(sbn.key) } catch (e: Exception) { }
+                    foldAndRefresh(appName, finalTitle, "营销短信")
+                    dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（已收纳）"))
+                } else {
+                    dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
+                }
                 return@launch
             }
 
