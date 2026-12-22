@@ -21,20 +21,36 @@ object CryptoHelper {
     private const val IV_LEN = 12
     private const val TAG_BITS = 128
 
+    /**
+     * v1.7.23：缓存 Keystore 密钥句柄。
+     * 旧实现每次 decrypt/encrypt 都走 KeyStore.getInstance + load(null) + getKey，
+     * 这是两次跨进程 Binder 调用。首次加载 5000 条历史 = 1 万次解密 = 1 万次
+     * Binder 往返，即使有明文缓存，冷启动后的第一次全量预解密也曾把主线程外
+     * 的 Default 线程池打满，间接拖慢滚动。SecretKey 只是 Keystore 里的不可导出
+     * 句柄，进程内缓存安全；并发下重复初始化无害（benign race），故用 volatile
+     * 而非 synchronized，避免把多线程解密串行化。
+     */
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     private fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val spec = KeyGenParameterSpec.Builder(
-            ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        kg.init(spec)
-        return kg.generateKey()
+        val key = (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
+            val spec = KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+            kg.init(spec)
+            kg.generateKey()
+        }
+        cachedKey = key
+        return key
     }
 
     /**

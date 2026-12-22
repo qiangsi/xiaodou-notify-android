@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -51,6 +52,16 @@ class HistoryFragment : Fragment() {
      * 仍挤进主线程队列 dispatchUpdatesTo，造成滑动中列表反复重排/动画抖动。
      */
     private var applySeq = 0L
+
+    /**
+     * v1.7.23：MainActivity 用 show/hide 复用 Fragment，被 hide 的 Fragment 不会
+     * 走 onDestroyView，viewLifecycleOwner 仍处于 STARTED，observeAll 的 Flow 会
+     * 继续 collect。旧实现里即使历史页不可见，每条通知写库（insert + update +
+     * 移除标记，收纳模式下一条通知 3~4 次写库）仍会触发全表解密 + 分组 + DiffUtil，
+     * 后台线程持续吃 CPU/Gc，主线程拿不到时间片——这是「切到别的 tab 也卡、
+     * 长期运行越来越卡」的隐藏元凶。隐藏时只更新快照 all，不做重算。
+     */
+    private var fragmentVisible = true
 
     // 时间轴与多维筛选
     private var selectedDay: String? = null // yyyy-MM-dd
@@ -151,12 +162,33 @@ class HistoryFragment : Fragment() {
             app!!.database.notificationDao().observeAll()
                 // v1.7.20：收纳模式下每条通知会 insert + update（+ 移除标记），
                 // 全表 Flow 高频重发。conflate 只保留最新快照，collectLatest 取消旧重算。
+                // v1.7.23：debounce 把「一条通知的 3~4 次连续写库」合并成一次重算，
+                // 避免同一批写库触发多轮全表解密+DiffUtil（concflate 只压并发、不压时间窗）。
                 .conflate()
+                .debounce(120)
                 .collectLatest { list ->
                     PerfTracer.event("observeAll-emit", "rows=${list.size}")
                     all = list
+                    // v1.7.23：不可见时只更新快照，不做解密/分组/DiffUtil；
+                    // 重新可见时由 onHiddenChanged 统一触发一次重算。
+                    if (!fragmentVisible) return@collectLatest
                     applyList()
                 }
+        }
+    }
+
+    /**
+     * v1.7.23：show/hide 复用 Fragment 时，被隐藏的 Fragment 不会回调
+     * onPause/onStop，viewLifecycleOwner 仍在收集全表 Flow。这里显式跟踪可见性，
+     * 隐藏时取消进行中的重算（省 CPU），重新可见时用最新快照重算一次。
+     */
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        fragmentVisible = !hidden
+        if (hidden) {
+            applyJob?.cancel()
+        } else if (_binding != null) {
+            applyList()
         }
     }
 

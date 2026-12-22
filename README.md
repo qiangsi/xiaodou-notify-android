@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.22**（versionCode 23）· 普通短信正常提醒不折叠、营销短信静默收纳 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.23**（versionCode 24）· 修复残留卡顿（隐藏页停止重算、密钥句柄缓存、写库去抖） · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,17 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=23
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=24
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.23 · 修复残留卡顿（2026-12-22）
+- 切到别的 tab 后，历史页仍在后台偷偷重算：show/hide 复用 Fragment 不会销毁视图、全表数据流继续收集，每条通知的 3~4 次写库都会触发全表解密+分组+DiffUtil，长期运行越用越卡。现在隐藏时只更新快照、停止重算，重新可见时再算一次。
+- Keystore 密钥句柄改为进程内缓存：旧实现每解密一条都做两次跨进程调用，首次加载几千条历史代价极高。
+- 一条通知的连续多次写库合并成一次重算（120ms 去抖），减少重复劳动。
+- 短信分流、启动优化、按应用折叠、静音铁律均未改。versionCode 24，可覆盖安装，数据不丢。
 
 ### v1.0.22 · 短信分流：普通短信不折叠、营销短信折叠（2026-12-19）
 - 普通短信（个人号码发件人）正常提醒，不再被收纳模式/智能静音/规则/AI 折叠；用户标注为正常的短信 App 依然优先放行。
