@@ -27,7 +27,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -91,6 +90,7 @@ class HistoryFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        fragmentVisible = !isHidden
         app = requireActivity().application as XiaodouApp
         adapter = NotificationAdapter { item ->
             startActivity(Intent(requireContext(), NotificationDetailActivity::class.java).putExtra("id", item.id))
@@ -158,23 +158,41 @@ class HistoryFragment : Fragment() {
             applyList()
         }
 
+        observeHistory()
+    }
+
+    /**
+     * v1.7.24：历史页空白修复。
+     * 旧实现 observeAll().conflate().debounce(120) 有饿死风险：只要数据库持续有写
+     * （通知密集时每条 3~4 次写库，间隔 <120ms），debounce 的静默计时器会被不断重置，
+     * 首帧和后续快照都可能一直不发射，表现为「历史通知里一条都没有」。
+     * conflate + collectLatest + applySeq 已足够合并高频写库，去掉 debounce 保证首帧立即到达。
+     */
+    private fun observeHistory() {
         viewLifecycleOwner.lifecycleScope.launch {
             app!!.database.notificationDao().observeAll()
-                // v1.7.20：收纳模式下每条通知会 insert + update（+ 移除标记），
-                // 全表 Flow 高频重发。conflate 只保留最新快照，collectLatest 取消旧重算。
-                // v1.7.23：debounce 把「一条通知的 3~4 次连续写库」合并成一次重算，
-                // 避免同一批写库触发多轮全表解密+DiffUtil（concflate 只压并发、不压时间窗）。
                 .conflate()
-                .debounce(120)
                 .collectLatest { list ->
                     PerfTracer.event("observeAll-emit", "rows=${list.size}")
                     all = list
                     // v1.7.23：不可见时只更新快照，不做解密/分组/DiffUtil；
-                    // 重新可见时由 onHiddenChanged 统一触发一次重算。
+                    // 重新可见时由 onHiddenChanged / onResume 统一触发一次重算。
                     if (!fragmentVisible) return@collectLatest
                     applyList()
                 }
         }
+    }
+
+    /** 由 MainActivity 通知栏点击入口调用：强制可见并重算一次 */
+    fun refreshVisible() {
+        fragmentVisible = true
+        if (_binding != null) applyList()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        fragmentVisible = true
+        if (_binding != null) applyList()
     }
 
     /**

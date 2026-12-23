@@ -275,6 +275,8 @@ object DiagnosticProbe {
         sb.appendLine("默认规则已注入：${if (p.defaultRulesSeeded) "是" else "否"}")
         sb.appendLine("已启用规则数：$enabledRules")
         sb.appendLine("历史记录数：$historyCount")
+        sb.appendLine("收纳模式：${if (p.inboxMode) "开启（普通通知默认折叠进保护中）" else "关闭"}")
+        sb.appendLine("默认短信应用：${try { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) ?: "未识别" } catch (e: Exception) { "不可读" }}")
         sb.appendLine("排除名单：${p.excludedApps.ifBlank { "空" }}（${if (p.excludeNoRecord) "不记录不过滤" else "记录不过滤"}）")
         sb.appendLine()
 

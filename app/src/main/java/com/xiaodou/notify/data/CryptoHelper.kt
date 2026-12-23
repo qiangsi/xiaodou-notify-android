@@ -36,7 +36,8 @@ object CryptoHelper {
     private fun getOrCreateKey(): SecretKey {
         cachedKey?.let { return it }
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        val key = (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
+        val existing = try { ks.getKey(ALIAS, null) as? SecretKey } catch (e: Exception) { null }
+        val key = existing ?: run {
             val spec = KeyGenParameterSpec.Builder(
                 ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -60,7 +61,26 @@ object CryptoHelper {
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        } catch (e: Exception) {
+            // v1.7.24：密钥句柄失效自愈。系统升级/锁屏凭证变更后 Android Keystore
+            // 可能让已缓存的 SecretKey 句柄失效；旧实现会每次 encrypt 都抛异常，
+            // 而 onNotificationPosted 对加密失败直接 return@launch —— 既不落库
+            // （历史页空）也不执行任何过滤（营销短信照常弹出）。
+            // 先清缓存重载，仍失败则删除失效别名重建密钥，保证新通知能继续记录与拦截。
+            cachedKey = null
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            } catch (e2: Exception) {
+                android.util.Log.w("XiaodouCrypto", "encrypt key invalidated, recreating: ${e2.javaClass.simpleName}")
+                try {
+                    KeyStore.getInstance(KEYSTORE).apply { load(null); deleteEntry(ALIAS) }
+                } catch (_: Exception) { }
+                cachedKey = null
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            }
+        }
         val iv = cipher.iv
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val out = ByteArray(iv.size + ct.size)

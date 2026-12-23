@@ -86,6 +86,10 @@ class MainActivity : AppCompatActivity() {
             val current = binding.bottomNav.selectedItemId
             showTab(current)
         }
+        // 从「保护中」/恢复通知点进来时强制切回历史页，避免停留在其它 tab 让人以为历史空了
+        if (intent?.getBooleanExtra("open_history", false) == true) {
+            openHistoryTab()
+        }
 
         // v1.6.5：唯一的权限同步入口，幂等；onCreate / onResume / 授权结果 / 设置页返回都走这里
         syncPermissionState()
@@ -95,6 +99,23 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+    }
+
+    /** 通知栏点击入口：无条件切回历史页并触发一次重算 */
+    private fun openHistoryTab() {
+        binding.bottomNav.selectedItemId = R.id.nav_history
+        if (binding.bottomNav.selectedItemId == R.id.nav_history) {
+            (fragmentCache[R.id.nav_history] as? HistoryFragment)?.refreshVisible()
+        }
+        intent?.removeExtra("open_history")
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("open_history", false)) {
+            openHistoryTab()
+        }
     }
 
     /** 供 StatsFragment 调用：切到历史页并按指定维度筛选 */

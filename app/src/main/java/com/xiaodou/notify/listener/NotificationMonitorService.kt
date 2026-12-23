@@ -140,34 +140,71 @@ class NotificationMonitorService : NotificationListenerService() {
             "com.android.messaging", "com.google.android.apps.messaging",
             "com.android.mms", "com.samsung.android.mms", "com.samsung.android.messaging",
             "com.miui.mms", "com.coloros.mms", "com.oppo.mms", "com.vivo.mms",
-            "com.huawei.mms", "com.android.mms.service", "com.qiku.mms"
+            "com.huawei.mms", "com.android.mms.service", "com.qiku.mms",
+            "com.oplus.mms", "com.oneplus.mms", "com.honor.mms", "com.meizu.mms",
+            "com.asus.mms", "com.lenovo.mms", "com.transsion.mms", "com.android.sms"
         )
 
-        /** 营销短信特征词：命中即判营销（与 SpamScorer 营销词表独立，短信场景更侧重退订/链接/推广口径） */
+        /** 营销短信特征词：命中即判营销（v1.7.24 扩充推广/促销/折扣/套餐/续费/链接等口径） */
         private val SMS_MARKETING_HINT = listOf(
-            "退订", "回T退", "回N退", "回复TD", "回复退订", "点击链接", "点击查看详情",
-            "免费领取", "恭喜您获得", "中奖", "限时抢购", "秒杀", "特价", "优惠", "促销",
-            "推广", "广告", "营销", "返现", "返利", "贷款", "额度提升", "博彩", "彩票"
+            "退订", "拒收", "回T退", "回N退", "回复TD", "回复退订", "回TD", "回T", "回N",
+            "点击链接", "点击查看详情", "查看详情", "戳这里", "扫码", "长按识别",
+            "免费领取", "恭喜您获得", "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠",
+            "促销", "推广", "广告", "营销", "返现", "返利", "贷款", "额度提升", "博彩",
+            "彩票", "折扣", "特惠", "钜惠", "满减", "立减", "优惠券", "代金券", "优惠码",
+            "折扣码", "礼包", "豪礼", "福利", "限时", "活动", "免费", "领取", "赠送",
+            "套餐", "续费", "充值", "积分", "试用", "尊享", "专享", "低至", "最低",
+            "仅剩", "订购", "立即购买", "马上抢", "官网", "公众号", "签到", "抽奖",
+            "分期", "免息", "借款", "开户", "保险", "理财"
         )
 
-        /** 判断是否为短信类通知：默认短信应用包名优先，白名单兜底 */
+        /** 强营销词：验证码短信里出现这些词才允许被判营销，避免误杀 106 通道验证码 */
+        private val SMS_STRONG_MARKETING_HINT = listOf(
+            "退订", "拒收", "回复TD", "回复退订", "点击链接", "免费领取", "恭喜您获得",
+            "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠", "促销", "推广", "广告",
+            "营销", "返现", "返利", "贷款", "博彩", "彩票", "折扣", "特惠", "钜惠",
+            "满减", "立减", "优惠券", "代金券", "礼包", "豪礼", "免费", "套餐", "续费",
+            "充值", "试用", "专享", "低至", "订购", "立即购买", "马上抢", "抽奖"
+        )
+
+        /** 判断是否为短信类通知：默认短信应用包名优先，白名单 + 包名特征兜底 */
         fun isSmsPackage(ctx: Context, pkg: String): Boolean {
             if (SMS_APP_PACKAGES.any { pkg == it || pkg.startsWith(it + ".") }) return true
+            if (pkg.contains(".mms") || pkg.endsWith(".sms") || pkg.contains(".messaging")) return true
             return try {
                 android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) == pkg
             } catch (e: Exception) { false }
         }
 
         /**
-         * 营销短信判定：先看发送方号码特征（106/95 企业通道、纯数字长号），
-         * 再看正文营销词。二者命中其一即判营销。
+         * 营销短信判定（v1.7.24）：
+         * 1) 验证码短信受保护：category=code 且不含强营销词时不判营销，避免误杀 106 通道验证码；
+         * 2) 发送方号码（含 title / subText / infoText）为 106/95 企业通道或非个人手机号的企业长号；
+         * 3) 正文命中营销词或含短链/网址。
          */
-        fun isMarketingSms(sender: String, body: String): Boolean {
-            val who = sender.trim().replace(Regex("[\\s\\-()（）]"), "")
-            // 106/95 开头的企业短信通道，或 8 位以上纯数字短号（营销短信常见发送方）
-            if (Regex("^(106|95)\\d{4,}$").matches(who)) return true
-            if (who.length >= 8 && who.all { it.isDigit() }) return true
-            val all = "$sender $body"
+        fun isMarketingSms(sbn: StatusBarNotification?, sender: String, body: String): Boolean {
+            val extras = try { sbn?.notification?.extras } catch (e: Exception) { null }
+            val sub = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+            val info = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty()
+            val all = "$sender $body $sub $info"
+            val combinedForCode = "$sender $body"
+            val isCode = CODE_HINT.any { combinedForCode.contains(it, ignoreCase = true) } &&
+                CODE_PATTERN.containsMatchIn(combinedForCode)
+            if (isCode && !SMS_STRONG_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }) {
+                return false
+            }
+            // 号码可能在 title / subText / infoText 任一处，逐一提取
+            val whoList = listOf(sender, sub, info).map {
+                it.trim().replace(Regex("[\\s\\-()（）【】\\[\\]]"), "").removePrefix("+86")
+            }
+            // 106/95 企业短信通道，或 8~20 位企业长号（排除 11 位个人手机号 1[3-9]xxxxxxxxx）
+            for (who in whoList) {
+                if (Regex("^(106|95)\\d{4,}$").matches(who)) return true
+                if (who.length in 8..20 && who.all { it.isDigit() } &&
+                    !Regex("^1[3-9]\\d{9}$").matches(who)) return true
+            }
+            if (Regex("https?://|t\\.cn/|dwz\\.cn/|url\\.cn/|[a-z0-9]{2,6}\\.cn/", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(all)) return true
             return SMS_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }
         }
 
@@ -313,6 +350,18 @@ class NotificationMonitorService : NotificationListenerService() {
 
             if (excludedNoFilter) return@launch // 排除档位2：记录不过滤
 
+            // v1.7.24 营销短信优先收纳：放在学习放行之前。
+            // 之前为了让「普通短信不折叠」而把短信 App 标为「正常」，学习放行会放行该 App
+            // 的全部通知，导致七牛云这类推广/促销短信一并漏拦。这里先只判营销短信，命中即
+            // 静默消除进收纳盒；非营销短信不处理，继续往下走学习放行/短信 KEPT 放行。
+            val smsPkg = isSmsPackage(applicationContext, pkg)
+            if (smsPkg && isMarketingSms(sbn, finalTitle, finalText)) {
+                try { cancelNotification(sbn.key) } catch (e: Exception) { }
+                foldAndRefresh(appName, finalTitle, "营销短信")
+                dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（已收纳）"))
+                return@launch
+            }
+
             // v1.7.19 学习放行：用户在详情页把某个 App 标注为「正常通知」后，
             // 该 App 的后续通知直接放行，不再被收纳模式/睡眠静默/规则/AI 拦截。
             // 之前标注只写入 ai_feedback 供 AI 打分消费（且需充电重建模型才生效），
@@ -325,18 +374,10 @@ class NotificationMonitorService : NotificationListenerService() {
                 return@launch
             }
 
-            // v1.7.22 短信分流：普通短信正常提醒（不折叠），营销短信静默消除进收纳盒。
-            // 放在学习放行之后、睡眠静默之前——用户标注为正常的短信 App 已在上面放行；
-            // 普通短信要穿透收纳模式/智能静音/规则/AI，必须在此处提前 return。
-            // 营销短信走与收纳模式相同的静默消除链路，不碰系统铃声。
-            if (category != "code" && category != "call" && isSmsPackage(applicationContext, pkg)) {
-                if (isMarketingSms(finalTitle, finalText)) {
-                    try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                    foldAndRefresh(appName, finalTitle, "营销短信")
-                    dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（已收纳）"))
-                } else {
-                    dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
-                }
+            // v1.7.22 普通短信放行：普通短信正常提醒（不折叠），必须穿透收纳模式/睡眠静默/规则/AI。
+            // 营销短信已在上方提前收纳，能走到这里的短信均为非营销。
+            if (smsPkg && category != "code" && category != "call") {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
                 return@launch
             }
 

@@ -11,7 +11,6 @@ import androidx.core.app.NotificationCompat
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.R
 import com.xiaodou.notify.engine.FoldedNoticeStore
-import com.xiaodou.notify.ui.FoldedNoticesActivity
 import com.xiaodou.notify.ui.MainActivity
 
 /**
@@ -66,9 +65,10 @@ object NotificationBridge {
     fun guardNotification(context: Context): Notification {
         val entries = FoldedNoticeStore.entries(context)
         val groups = FoldedNoticeStore.grouped(context)
+        // v1.7.24：点「保护中」通知不再弹出独立新页面，直接进主界面历史页（倒序查看全部通知）。
         val openPi = PendingIntent.getActivity(
             context, GUARD_NOTIFICATION_ID,
-            Intent(context, FoldedNoticesActivity::class.java),
+            Intent(context, MainActivity::class.java).putExtra("open_history", true),
             piFlagsCompat()
         )
         val builder = NotificationCompat.Builder(context, XiaodouApp.CH_GUARD)
@@ -87,7 +87,7 @@ object NotificationBridge {
             .setPriority(NotificationCompat.PRIORITY_LOW)
         if (groups.isNotEmpty()) {
             // v1.7.21：按应用折叠——同一应用只占一行「应用 · N 条」，不再逐条罗列。
-            // 想看具体通知（组内倒序）点开通知进 FoldedNoticesActivity。
+            // v1.7.24：点开通知直接进主界面历史页（倒序查看全部），不再弹出独立页面。
             val inbox = NotificationCompat.InboxStyle()
             groups.take(8).forEach { g ->
                 inbox.addLine(context.getString(R.string.folded_group_header, g.app, g.count))
