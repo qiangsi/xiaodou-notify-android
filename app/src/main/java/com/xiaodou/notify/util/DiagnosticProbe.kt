@@ -40,6 +40,21 @@ object DiagnosticProbe {
     private const val NOTIFICATION_ID = 9001
     private const val TOKEN_PREFIX = "MDPROBE-"
 
+    /** v1.7.25：落库链路计数（进程内，只记状态不记正文），用于区分「没收到」与「收到但没存下」 */
+    private val seenCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val recordedCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val recordFailCount = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var lastRecordError = ""
+
+    fun onRecorded() { recordedCount.incrementAndGet() }
+
+    fun onRecordFail(reason: String) {
+        recordFailCount.incrementAndGet()
+        lastRecordError = reason
+        prefs(XiaodouApp.instance)?.appendProbeLog("RECORD_FAIL ${reason.take(80)}")
+    }
+
     // ------------------------------------------------------------------
     // 钩子：由 NotificationMonitorService 调用
     // ------------------------------------------------------------------
@@ -59,6 +74,7 @@ object DiagnosticProbe {
      * 否则自测通知会被"忽略自身通知"直接丢弃，测试永远失败。
      */
     fun onNotificationSeen(ctx: Context, sbn: StatusBarNotification) {
+        seenCount.incrementAndGet()
         val p = prefs(ctx) ?: return
         val extras = sbn.notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
@@ -162,8 +178,10 @@ object DiagnosticProbe {
         val allowedUnknown = topAllowed.contains("不可读") || topAllowed.contains("未知") || topAllowed.contains("读取失败")
         val topState = p.probeState
         val topSessionCount = p.probeSessionCount
-        val noCaptureAtAll = topState != STATE_CAPTURED && topSessionCount == 0 &&
-            runBlocking { try { XiaodouApp.instance.database.notificationDao().countAll() } catch (e: Exception) { 1 } } == 0
+        val currentHistoryCount = runBlocking { try { XiaodouApp.instance.database.notificationDao().countAll() } catch (e: Exception) { -1 } }
+        val totalSeen = seenCount.get()
+        val noCaptureAtAll = topState != STATE_CAPTURED && topSessionCount == 0 && totalSeen == 0 && currentHistoryCount == 0
+        val recordBroken = totalSeen > 0 && currentHistoryCount == 0
         val topRinger = ringerStateText(ctx)
         val phoneIsSilent = isPhoneSilent(ctx)
         val headline = when {
@@ -171,6 +189,7 @@ object DiagnosticProbe {
             !topListenerOn -> "❌ 通知使用权未授予 —— 去系统「通知使用权」打开小豆通知"
             !topConnected -> "❌ 假连接：权限已给，但监听服务没有真正连上系统"
             allowedEmpty -> "❌ 通知类型被系统判为空 —— 服务已连上但收不到任何通知，需卸载重装让系统重读配置"
+            recordBroken -> "❌ 回调已收到 $totalSeen 条但历史仍为 0 —— 加密/写库失败，看 4. 加密自检与落库状态"
             noCaptureAtAll -> "❌ 服务已连上但一条通知都没收到 —— 权限/类型看似正常，系统未把通知分发过来（见第7节）"
             allowedUnknown -> "⚠️ 无法读取系统通知类型，无法确认；请看下方的声明值与系统设置里的通知类型开关"
             else -> "✅ 权限、连接、通知类型均正常 —— 若仍不拦截，问题在过滤配置层"
@@ -278,6 +297,8 @@ object DiagnosticProbe {
         sb.appendLine("收纳模式：${if (p.inboxMode) "开启（普通通知默认折叠进保护中）" else "关闭"}")
         sb.appendLine("默认短信应用：${try { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) ?: "未识别" } catch (e: Exception) { "不可读" }}")
         sb.appendLine("排除名单：${p.excludedApps.ifBlank { "空" }}（${if (p.excludeNoRecord) "不记录不过滤" else "记录不过滤"}）")
+        sb.appendLine("加密自检：${try { com.xiaodou.notify.data.CryptoHelper.selfTest() } catch (e: Exception) { "读取失败：${e.javaClass.simpleName}" }}")
+        sb.appendLine("落库链路（本次进程）：回调 ${seenCount.get()} 条 / 落库成功 ${recordedCount.get()} 条 / 落库失败 ${recordFailCount.get()} 条；最近错误：${lastRecordError.ifBlank { "无" }}")
         sb.appendLine()
 
         // 5. 探针结果

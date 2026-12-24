@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.24**（versionCode 25）· 通知栏点击进入历史页、修复历史页空白与密钥自愈、强化营销短信拦截 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.25**（versionCode 26）· 根除历史为0（加密降级兜底、历史页直读、诊断自检） · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,16 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=25
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=26
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.25 · 根除历史为 0（2026-12-24）
+- Android Keystore 彻底不可用时不再放弃落库：降级到应用私有设备本地 AES-256-GCM 密钥继续加密存储（密文加 `FB:` 前缀，绝不明文、不出设备），彻底消除「加密失败 → 既不记历史也不过滤」的连锁故障。
+- 历史页回前台/点通知栏入口时直读一次数据库首帧快照，绕开 Room Flow 停摆；诊断报告新增加密自检、回调/落库/失败计数与最近错误，历史为 0 时可一键定位。
+- 通知栏点击进历史页、营销短信优先收纳、学习放行、静音铁律均不变。versionCode 26，可覆盖安装，数据不丢。
 
 ### v1.0.24 · 通知栏与历史页修复、营销短信强化拦截（2026-12-23）
 - 点击「保护中」汇总通知不再弹出独立页面，直接进主界面历史页倒序查看全部通知。

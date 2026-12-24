@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -183,16 +184,40 @@ class HistoryFragment : Fragment() {
         }
     }
 
-    /** 由 MainActivity 通知栏点击入口调用：强制可见并重算一次 */
+    /** 由 MainActivity 通知栏点击入口调用：强制可见并直读一次数据库快照 */
     fun refreshVisible() {
         fragmentVisible = true
-        if (_binding != null) applyList()
+        if (_binding != null) reloadSnapshot()
     }
 
     override fun onResume() {
         super.onResume()
         fragmentVisible = true
-        if (_binding != null) applyList()
+        if (_binding != null) reloadSnapshot()
+    }
+
+    /**
+     * v1.7.25：回到前台时直接读一次数据库首帧快照，绕开 Room Flow 可能的停摆/丢帧。
+     * 只有当库内条数与当前快照不一致（或首次加载）才覆盖 all，避免正常增量更新时
+     * 反复全表读取；随后照常触发 applyList。
+     */
+    private var reloadJob: Job? = null
+    private fun reloadSnapshot() {
+        val a = app ?: return
+        reloadJob?.cancel()
+        reloadJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
+            val fresh = try {
+                val dao = a.database.notificationDao()
+                val count = dao.countAll()
+                if (count == all.size && count > 0) return@launch
+                dao.observeAll().first()
+            } catch (e: Exception) { return@launch }
+            withContext(Dispatchers.Main) {
+                if (!isAdded || _binding == null || !fragmentVisible) return@withContext
+                all = fresh
+                applyList()
+            }
+        }
     }
 
     /**
@@ -206,7 +231,7 @@ class HistoryFragment : Fragment() {
         if (hidden) {
             applyJob?.cancel()
         } else if (_binding != null) {
-            applyList()
+            reloadSnapshot()
         }
     }
 

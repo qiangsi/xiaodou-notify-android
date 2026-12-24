@@ -317,10 +317,18 @@ class NotificationMonitorService : NotificationListenerService() {
                     category = category
                 )
             } catch (e: Exception) {
+                // v1.7.25：加密失败不再静默吞掉，写入诊断探针以便一键定位（历史 0 条时必看）
+                DiagnosticProbe.onRecordFail("encrypt: ${e.javaClass.simpleName}")
                 return@launch // 加密失败：不落库，保护隐私
             }
             val dao = app.database.notificationDao()
-            val id = dao.insert(entity)
+            val id = try {
+                dao.insert(entity)
+            } catch (e: Exception) {
+                DiagnosticProbe.onRecordFail("insert: ${e.javaClass.simpleName}")
+                return@launch
+            }
+            DiagnosticProbe.onRecorded()
             var saved = entity.copy(id = id)
             // FR-E4：通知落库后主动刷新桌面小部件统计
             try { XiaodouWidgetProvider.refreshAll(applicationContext) } catch (e: Exception) { }
