@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.25**（versionCode 26）· 根除历史为0（加密降级兜底、历史页直读、诊断自检） · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.26**（versionCode 27）· 根除历史页0条、GitHub授权豁免、推广短信强化识别 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,17 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=26
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=27
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.26 · 历史页 0 条根除、授权通知与推广短信（2026-12-24）
+- 历史页 0 条根因：解密缓存在 6000 条后每插入一条都对 6000 个 key 排序淘汰，25068 条历史下一次全表重算需数分钟，而写库每次取消重算，导致列表永远算不完。改为 O(1) FIFO 淘汰 + 合并消费队列（不取消在跑重算）+ 首屏 500 条窗口与「加载更多」，数万条历史秒开。
+- GitHub 授权 / 登录确认 / 账号安全类通知新增 auth 分类，穿透收纳模式与睡眠静默，正常提醒。
+- 推广短信（七牛云云存储等企业服务）强化：纳入 Truecaller 默认短信应用、企业签名+推广口径、云服务推广词、双路消除通知；诊断报告新增历史页渲染状态与短信判定留痕（不含正文）。
+- 静音铁律不变。versionCode 27，可覆盖安装，数据不丢。
 
 ### v1.0.25 · 根除历史为 0（2026-12-24）
 - Android Keystore 彻底不可用时不再放弃落库：降级到应用私有设备本地 AES-256-GCM 密钥继续加密存储（密文加 `FB:` 前缀，绝不明文、不出设备），彻底消除「加密失败 → 既不记历史也不过滤」的连锁故障。

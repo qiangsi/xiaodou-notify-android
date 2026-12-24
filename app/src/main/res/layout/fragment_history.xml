@@ -252,5 +252,16 @@
             android:textColor="@color/text_secondary"
             android:textSize="13.5sp"
             android:visibility="gone" />
+
+        <!-- v1.7.26：首屏只渲染最近一批，避免数万条全表解密+DiffUtil 饿死首帧 -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_load_more"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="12dp"
+            android:text="加载更多历史"
+            android:visibility="gone" />
     </FrameLayout>
 </LinearLayout>

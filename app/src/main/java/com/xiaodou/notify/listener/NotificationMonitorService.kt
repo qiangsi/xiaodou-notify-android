@@ -142,7 +142,8 @@ class NotificationMonitorService : NotificationListenerService() {
             "com.miui.mms", "com.coloros.mms", "com.oppo.mms", "com.vivo.mms",
             "com.huawei.mms", "com.android.mms.service", "com.qiku.mms",
             "com.oplus.mms", "com.oneplus.mms", "com.honor.mms", "com.meizu.mms",
-            "com.asus.mms", "com.lenovo.mms", "com.transsion.mms", "com.android.sms"
+            "com.asus.mms", "com.lenovo.mms", "com.transsion.mms", "com.android.sms",
+            "com.truecaller", "com.sec.android.app.sms"
         )
 
         /** 营销短信特征词：命中即判营销（v1.7.24 扩充推广/促销/折扣/套餐/续费/链接等口径） */
@@ -155,8 +156,26 @@ class NotificationMonitorService : NotificationListenerService() {
             "折扣码", "礼包", "豪礼", "福利", "限时", "活动", "免费", "领取", "赠送",
             "套餐", "续费", "充值", "积分", "试用", "尊享", "专享", "低至", "最低",
             "仅剩", "订购", "立即购买", "马上抢", "官网", "公众号", "签到", "抽奖",
-            "分期", "免息", "借款", "开户", "保险", "理财"
+            "分期", "免息", "借款", "开户", "保险", "理财",
+            // v1.7.26：云服务/企业服务推广口径（七牛云云存储等）——企业群发促销、续费、升级、试用
+            "云存储", "对象存储", "云服务器", "云主机", "CDN", "域名", "存储包", "资源包",
+            "流量包", "续订", "到期", "欠费", "免费试用", "试用版", "升级", "开通",
+            "注册", "邀请码", "兑换", "账单", "商务", "商户", "商家", "产品", "服务通知"
         )
+
+        /**
+         * v1.7.26：账号授权 / 登录确认 / 安全验证类重要通知。
+         * GitHub 授权、新设备登录确认一旦被收纳模式折叠，用户会直接错过账号安全操作，
+         * 必须穿透收纳模式、睡眠静默、规则与 AI，正常响铃提醒。
+         */
+        private val AUTH_HINT = listOf(
+            "授权登录", "账号授权", "账户授权", "设备授权", "授权确认", "确认授权",
+            "授权访问", "允许此设备", "登录确认", "确认登录", "登录验证", "登录申请",
+            "异地登录", "新设备登录", "账号安全", "账户安全", "安全验证", "二次验证",
+            "两步验证", "身份验证", "授权码", "登录码", "passkey", "authorize",
+            "authorization", "sign in", "log in", "login approval", "2fa", "two-factor"
+        )
+        private val AUTH_PACKAGES = setOf("com.github.android", "com.gitlab.android")
 
         /** 强营销词：验证码短信里出现这些词才允许被判营销，避免误杀 106 通道验证码 */
         private val SMS_STRONG_MARKETING_HINT = listOf(
@@ -164,8 +183,22 @@ class NotificationMonitorService : NotificationListenerService() {
             "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠", "促销", "推广", "广告",
             "营销", "返现", "返利", "贷款", "博彩", "彩票", "折扣", "特惠", "钜惠",
             "满减", "立减", "优惠券", "代金券", "礼包", "豪礼", "免费", "套餐", "续费",
-            "充值", "试用", "专享", "低至", "订购", "立即购买", "马上抢", "抽奖"
+            "充值", "试用", "专享", "低至", "订购", "立即购买", "马上抢", "抽奖",
+            // v1.7.26：企业云服务推广（七牛云云存储等）
+            "云存储", "对象存储", "云服务器", "云主机", "CDN", "存储包", "资源包",
+            "流量包", "续订", "免费试用", "优惠券", "代金券", "域名", "礼包"
         )
+
+        /** v1.7.26：重要账号/授权通知判定（只做关键词匹配，不依赖任何模型训练） */
+        fun isAuthNotice(pkg: String, title: String, text: String): Boolean {
+            val all = "$title $text"
+            if (AUTH_HINT.any { all.contains(it, ignoreCase = true) }) return true
+            if (pkg in AUTH_PACKAGES && listOf(
+                    "授权", "登录", "验证", "安全", "允许", "确认",
+                    "authorize", "sign in", "device", "code"
+                ).any { all.contains(it, ignoreCase = true) }) return true
+            return false
+        }
 
         /** 判断是否为短信类通知：默认短信应用包名优先，白名单 + 包名特征兜底 */
         fun isSmsPackage(ctx: Context, pkg: String): Boolean {
@@ -177,12 +210,14 @@ class NotificationMonitorService : NotificationListenerService() {
         }
 
         /**
-         * 营销短信判定（v1.7.24）：
-         * 1) 验证码短信受保护：category=code 且不含强营销词时不判营销，避免误杀 106 通道验证码；
+         * 营销短信判定（v1.7.26）：返回命中的原因标签，null=普通短信。
+         * 1) 验证码短信受保护：含验证码上下文且不含强营销词时不判营销，避免误杀 106 通道验证码；
          * 2) 发送方号码（含 title / subText / infoText）为 106/95 企业通道或非个人手机号的企业长号；
-         * 3) 正文命中营销词或含短链/网址。
+         * 3) 含短链/网址；
+         * 4) 命中强营销词；
+         * 5) 企业签名【xxx】+ 推广/续费/到期/套餐等口径（七牛云云存储这类企业推广）。
          */
-        fun isMarketingSms(sbn: StatusBarNotification?, sender: String, body: String): Boolean {
+        fun smsMarketingReason(sbn: StatusBarNotification?, sender: String, body: String): String? {
             val extras = try { sbn?.notification?.extras } catch (e: Exception) { null }
             val sub = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
             val info = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty()
@@ -191,7 +226,7 @@ class NotificationMonitorService : NotificationListenerService() {
             val isCode = CODE_HINT.any { combinedForCode.contains(it, ignoreCase = true) } &&
                 CODE_PATTERN.containsMatchIn(combinedForCode)
             if (isCode && !SMS_STRONG_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }) {
-                return false
+                return null
             }
             // 号码可能在 title / subText / infoText 任一处，逐一提取
             val whoList = listOf(sender, sub, info).map {
@@ -199,14 +234,24 @@ class NotificationMonitorService : NotificationListenerService() {
             }
             // 106/95 企业短信通道，或 8~20 位企业长号（排除 11 位个人手机号 1[3-9]xxxxxxxxx）
             for (who in whoList) {
-                if (Regex("^(106|95)\\d{4,}$").matches(who)) return true
+                if (Regex("^(106|95)\\d{4,}$").matches(who)) return "企业号段106/95"
                 if (who.length in 8..20 && who.all { it.isDigit() } &&
-                    !Regex("^1[3-9]\\d{9}$").matches(who)) return true
+                    !Regex("^1[3-9]\\d{9}$").matches(who)) return "企业长号"
             }
             if (Regex("https?://|t\\.cn/|dwz\\.cn/|url\\.cn/|[a-z0-9]{2,6}\\.cn/", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(all)) return true
-            return SMS_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }
+                    .containsMatchIn(all)) return "含网址/短链"
+            val strong = SMS_STRONG_MARKETING_HINT.firstOrNull { all.contains(it, ignoreCase = true) }
+            if (strong != null) return "强营销词"
+            // 企业签名 + 推广/服务口径：普通个人短信没有「【公司名】」签名，避免误伤
+            if (Regex("【[^】]{2,24}】").containsMatchIn(all)) {
+                val weak = SMS_MARKETING_HINT.firstOrNull { all.contains(it, ignoreCase = true) }
+                if (weak != null) return "企业签名+推广口径"
+            }
+            return null
         }
+
+        fun isMarketingSms(sbn: StatusBarNotification?, sender: String, body: String): Boolean =
+            smsMarketingReason(sbn, sender, body) != null
 
         /** v1.7.20：滚动清理节流——避免每条通知都让 Room invalidate 整张 notifications 表 */
         @Volatile
@@ -363,11 +408,16 @@ class NotificationMonitorService : NotificationListenerService() {
             // 的全部通知，导致七牛云这类推广/促销短信一并漏拦。这里先只判营销短信，命中即
             // 静默消除进收纳盒；非营销短信不处理，继续往下走学习放行/短信 KEPT 放行。
             val smsPkg = isSmsPackage(applicationContext, pkg)
-            if (smsPkg && isMarketingSms(sbn, finalTitle, finalText)) {
-                try { cancelNotification(sbn.key) } catch (e: Exception) { }
+            val smsReason = if (smsPkg) smsMarketingReason(sbn, finalTitle, finalText) else null
+            if (smsPkg && smsReason != null) {
+                dismissSbn(sbn)
                 foldAndRefresh(appName, finalTitle, "营销短信")
                 dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（已收纳）"))
+                DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=$smsReason -> 营销收纳")
                 return@launch
+            }
+            if (smsPkg) {
+                DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=普通短信 -> 正常提醒")
             }
 
             // v1.7.19 学习放行：用户在详情页把某个 App 标注为「正常通知」后，
@@ -384,16 +434,23 @@ class NotificationMonitorService : NotificationListenerService() {
 
             // v1.7.22 普通短信放行：普通短信正常提醒（不折叠），必须穿透收纳模式/睡眠静默/规则/AI。
             // 营销短信已在上方提前收纳，能走到这里的短信均为非营销。
-            if (smsPkg && category != "code" && category != "call") {
+            if (smsPkg && category !in setOf("code", "auth", "call")) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
+                return@launch
+            }
+
+            // v1.7.26 重要账号/授权通知放行：GitHub 授权、登录确认、安全验证等必须提醒，
+            // 放在睡眠静默与收纳模式之前，确保任何模式下都不会被折叠。
+            if (category == "auth") {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "重要账号/授权通知（放行）"))
                 return@launch
             }
 
             // v1.7.12 睡眠场景静默：只把这条通知从通知栏静默消除，不改系统铃声。
             // 必须放在 filterPaused 之前（睡眠场景同时开着暂停过滤）；VIP 守护词已在上方穿透。
-            // 验证码/来电/媒体/常驻一律豁免，永不静默。
-            if (app.prefs.sleepSilence && category !in setOf("code", "call", "media", "ongoing")) {
-                try { cancelNotification(sbn.key) } catch (e: Exception) { }
+            // 验证码/账号授权/来电/媒体/常驻一律豁免，永不静默。
+            if (app.prefs.sleepSilence && category !in setOf("code", "auth", "call", "media", "ongoing")) {
+                dismissSbn(sbn)
                 foldAndRefresh(appName, finalTitle, "睡眠静默")
                 dao.update(saved.copy(result = Result.RULE, filterReason = "睡眠静默（已收纳）"))
                 return@launch
@@ -410,12 +467,12 @@ class NotificationMonitorService : NotificationListenerService() {
             if (app.prefs.filterPaused) return@launch
 
             // v1.7.18 收纳模式（FilterBox 式白名单）：
-            // 开启后，除豁免类（验证码/来电/媒体/常驻）外，所有普通通知默认静默消除并折叠进
-            // 「保护中」汇总，通知栏保持干净。VIP 守护词 / 排除 App 已在上方提前放行。
+            // 开启后，除豁免类（验证码/账号授权/来电/媒体/常驻）外，所有普通通知默认静默消除并折叠进
+            // 「保护中」汇总，通知栏保持干净。VIP 守护词 / 排除 App / 账号授权已在上方提前放行。
             // 放在规则/AI 之前——收纳模式下无需再逐条判定营销/骚扰，结果都是收进盒子。
             // 关闭则回到原黑名单逻辑（继续往下走规则/AI/智能静音）。
-            if (app.prefs.inboxMode && category !in setOf("code", "call", "media", "ongoing")) {
-                try { cancelNotification(sbn.key) } catch (e: Exception) { }
+            if (app.prefs.inboxMode && category !in setOf("code", "auth", "call", "media", "ongoing")) {
+                dismissSbn(sbn)
                 foldAndRefresh(appName, finalTitle, "收纳模式")
                 dao.update(saved.copy(result = Result.RULE, filterReason = "已收纳（收纳模式）"))
                 return@launch
@@ -475,6 +532,16 @@ class NotificationMonitorService : NotificationListenerService() {
         }
     }
 
+
+    /**
+     * v1.7.26：双路消除通知。
+     * 三星/Android 17 上会话/分组短信通知用 key 单独取消有时无效，
+     * 补一次 (packageName, tag, id) 精确取消，确保推广短信真从通知栏消失。
+     */
+    private fun dismissSbn(sbn: StatusBarNotification) {
+        try { cancelNotification(sbn.key) } catch (e: Exception) { }
+        try { cancelNotification(sbn.packageName, sbn.tag, sbn.id) } catch (e: Exception) { }
+    }
 
     /**
      * v1.7.17：把被静默消除的不重要通知收进「保护中」汇总通知。
@@ -569,10 +636,11 @@ class NotificationMonitorService : NotificationListenerService() {
         return ""
     }
 
-    /** 通知类型分类：验证码 / 常驻 / 媒体 / 普通（FR-H2 类型筛选） */
+    /** 通知类型分类：验证码 / 账号授权 / 常驻 / 媒体 / 普通（FR-H2 类型筛选） */
     private fun categorize(sbn: StatusBarNotification, title: String, text: String): String {
         val combined = "$title $text"
         if (CODE_HINT.any { combined.contains(it, ignoreCase = true) } && CODE_PATTERN.containsMatchIn(combined)) return "code"
+        if (isAuthNotice(sbn.packageName, title, text)) return "auth"
         if (sbn.isOngoing) return "ongoing"
         val cat = sbn.notification.category ?: ""
         if (cat == Notification.CATEGORY_TRANSPORT) return "media"

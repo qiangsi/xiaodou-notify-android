@@ -23,9 +23,10 @@ import com.xiaodou.notify.util.DecryptCache
 import com.xiaodou.notify.util.PerfTracer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -45,13 +46,17 @@ class HistoryFragment : Fragment() {
     private var keyword = ""
     private var filter = FILTER_ALL
     private var searchJob: Job? = null
-    /** 列表重算任务：新请求取消旧请求，避免搜索/筛选快速切换时旧结果覆盖新结果 */
-    private var applyJob: Job? = null
     /**
-     * v1.7.20：每次重算的自增序号。只提交最新一次结果，避免旧的后台任务算完后
-     * 仍挤进主线程队列 dispatchUpdatesTo，造成滑动中列表反复重排/动画抖动。
+     * v1.7.26：合并消费队列（CONFLATED）。
+     * 旧实现每条通知写库都 applyJob?.cancel() 再重算，库内 25068 条历史时单次全表
+     * 解密+分组+DiffUtil 需要数秒，而通知写库间隔远短于此，导致重算永远算不完、
+     * adapter 一直停在 0 条（饥饿）。现在写库只发一个「脏」信号，单一消费者顺序
+     * 算完当前帧后再合并执行下一次，保证无论写多频繁都必然有结果渲染出来。
      */
-    private var applySeq = 0L
+    private val renderSignal = Channel<Unit>(Channel.CONFLATED)
+
+    /** v1.7.26：首屏渲染窗口，避免一次解密/对比数万条；点「加载更多」递增 */
+    private var renderLimit = 500
 
     /**
      * v1.7.23：MainActivity 用 show/hide 复用 Fragment，被 hide 的 Fragment 不会
@@ -78,6 +83,17 @@ class HistoryFragment : Fragment() {
         const val FILTER_TODO = 4
 
         private const val ARG_FILTER = "init_filter"
+
+        /** 诊断用：最近一帧渲染条数 / 渲染上限 / 重算耗时（ms） */
+        @Volatile
+        @JvmStatic
+        var lastRenderCount = 0
+        @Volatile
+        @JvmStatic
+        var lastRenderLimit = 500
+        @Volatile
+        @JvmStatic
+        var lastComputeMs = 0L
 
         /** 由统计页指标数字跳转进来时，带一个初始筛选维度 */
         fun newInstance(filter: Int = FILTER_ALL) = HistoryFragment().apply {
@@ -117,6 +133,12 @@ class HistoryFragment : Fragment() {
         // v1.7.6 待办收件箱首屏入口：复用统计页下钻的同一套筛选机制
         binding.cardTodoEntry.setOnClickListener {
             (activity as? MainActivity)?.openHistoryWithFilter(FILTER_TODO)
+        }
+
+        // v1.7.26：首屏只渲染最近 500 条，点此加载下一批，避免数万条全量重算饿死列表
+        binding.btnLoadMore.setOnClickListener {
+            renderLimit += 500
+            applyList()
         }
 
         binding.chipFilter.setOnCheckedChangeListener { _, checkedId ->
@@ -163,24 +185,29 @@ class HistoryFragment : Fragment() {
     }
 
     /**
-     * v1.7.24：历史页空白修复。
-     * 旧实现 observeAll().conflate().debounce(120) 有饿死风险：只要数据库持续有写
-     * （通知密集时每条 3~4 次写库，间隔 <120ms），debounce 的静默计时器会被不断重置，
-     * 首帧和后续快照都可能一直不发射，表现为「历史通知里一条都没有」。
-     * conflate + collectLatest + applySeq 已足够合并高频写库，去掉 debounce 保证首帧立即到达。
+     * v1.7.26：历史页 0 条的终极修复。
+     * 旧实现每次写库都 cancel 正在跑的重算再重来；库内 25068 条时单次全表解密
+     * （叠加 DecryptCache 的 sorted 淘汰退化）需数秒，写库间隔远短于此，
+     * 于是每一帧都被取消，adapter 永远停在 0 条。
+     * 现在改为：Flow 只更新快照 + 发「脏」信号，单一消费者顺序算完当前帧后再
+     * 合并处理后续信号，保证任何写库频率下都必然有结果渲染出来。
      */
     private fun observeHistory() {
         viewLifecycleOwner.lifecycleScope.launch {
             app!!.database.notificationDao().observeAll()
                 .conflate()
-                .collectLatest { list ->
+                .collect { list ->
                     PerfTracer.event("observeAll-emit", "rows=${list.size}")
                     all = list
-                    // v1.7.23：不可见时只更新快照，不做解密/分组/DiffUtil；
-                    // 重新可见时由 onHiddenChanged / onResume 统一触发一次重算。
-                    if (!fragmentVisible) return@collectLatest
-                    applyList()
+                    // 不可见时只更新快照；可见时由 onHiddenChanged / onResume 请求重算
+                    if (fragmentVisible) applyList()
                 }
+        }
+        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
+            for (signal in renderSignal) {
+                if (!fragmentVisible || _binding == null) continue
+                computeAndRender()
+            }
         }
     }
 
@@ -209,7 +236,10 @@ class HistoryFragment : Fragment() {
             val fresh = try {
                 val dao = a.database.notificationDao()
                 val count = dao.countAll()
-                if (count == all.size && count > 0) return@launch
+                if (count == all.size && count > 0) {
+                    withContext(Dispatchers.Main) { if (fragmentVisible) applyList() }
+                    return@launch
+                }
                 dao.observeAll().first()
             } catch (e: Exception) { return@launch }
             withContext(Dispatchers.Main) {
@@ -228,9 +258,7 @@ class HistoryFragment : Fragment() {
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         fragmentVisible = !hidden
-        if (hidden) {
-            applyJob?.cancel()
-        } else if (_binding != null) {
+        if (!hidden && _binding != null) {
             reloadSnapshot()
         }
     }
@@ -303,18 +331,19 @@ class HistoryFragment : Fragment() {
         }
     }
 
+    /** 请求一次重算：只发合并信号，绝不取消正在跑的重算（避免饥饿） */
+    private fun applyList() {
+        renderSignal.trySend(Unit)
+    }
+
     /**
      * 列表重算：筛选 / 解密 / 分组排序全部放到 Dispatchers.Default 后台线程，
-     * 只把最终渲染结果切回主线程。
+     * 只把最终渲染结果切回主线程。由单一消费者顺序调用，不会被写库频繁打断。
      *
-     * v1.7.20：在几个阶段之间插入 ensureActive() 取消检查点——旧实现整段是纯 CPU
-     * 计算、没有挂起点，cancel() 打断不了正在跑的重算，通知密集时多个全量重算
-     * 并发堆满 Default 线程池，主线程渲染拿不到 CPU。现在被取消的任务会尽早退出；
-     * 再配合 applySeq，只让最新一次结果提交到主线程。
+     * v1.7.26：概览计数仍基于全量可见记录，但「解密+分组+DiffUtil」只作用于
+     * 最近 renderLimit 条；超出时显示「加载更多历史」按钮，按需递增窗口。
      */
-    private fun applyList() {
-        applyJob?.cancel()
-        val seq = ++applySeq
+    private suspend fun computeAndRender() {
         // 捕获本次请求的参数快照，避免计算期间被后续交互改写
         val snapshot = all
         val currentFilter = filter
@@ -324,85 +353,95 @@ class HistoryFragment : Fragment() {
         val showFeedback = app?.prefs?.showFeedbackNotices == true
         val todoIds = app?.prefs?.todoIdSet() ?: emptySet()
 
-        applyJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
-            PerfTracer.event("applyList-start", "rows=${snapshot.size} filter=$currentFilter kw=${currentKeyword.length}")
-            val t0 = System.nanoTime()
+        PerfTracer.event("applyList-start", "rows=${snapshot.size} filter=$currentFilter kw=${currentKeyword.length}")
+        val t0 = System.nanoTime()
 
-            // v1.7.3：系统操作提示默认隐藏，只有开关打开才进入历史列表与计数
-            val scopeAll = if (showFeedback) snapshot
-            else snapshot.filter { it.category != com.xiaodou.notify.engine.FeedbackNoticeFilter.CATEGORY }
-            var list: List<NotificationEntity> = scopeAll
-            if (currentFilter == FILTER_KEPT) list = list.filter { it.result == Result.KEPT }
-            if (currentFilter == FILTER_FILTERED) list = list.filter { it.result != Result.KEPT }
-            if (currentFilter == FILTER_LEARNED) list = list.filter { it.marked != null }
-            if (currentFilter == FILTER_TODO) list = list.filter { todoIds.contains(it.id) }
-            if (currentType != null) list = list.filter { it.category == currentType }
-            if (currentDay != null) {
-                // 后台线程内一次性创建 formatter，避免逐条 new（口径不变：本地时区 yyyy-MM-dd）
-                val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                list = list.filter { dayFmt.format(Date(it.timestamp)) == currentDay }
+        // v1.7.3：系统操作提示默认隐藏，只有开关打开才进入历史列表与计数
+        val scopeAll = if (showFeedback) snapshot
+        else snapshot.filter { it.category != com.xiaodou.notify.engine.FeedbackNoticeFilter.CATEGORY }
+        var list: List<NotificationEntity> = scopeAll
+        if (currentFilter == FILTER_KEPT) list = list.filter { it.result == Result.KEPT }
+        if (currentFilter == FILTER_FILTERED) list = list.filter { it.result != Result.KEPT }
+        if (currentFilter == FILTER_LEARNED) list = list.filter { it.marked != null }
+        if (currentFilter == FILTER_TODO) list = list.filter { todoIds.contains(it.id) }
+        if (currentType != null) list = list.filter { it.category == currentType }
+        if (currentDay != null) {
+            // 后台线程内一次性创建 formatter，避免逐条 new（口径不变：本地时区 yyyy-MM-dd）
+            val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            list = list.filter { dayFmt.format(Date(it.timestamp)) == currentDay }
+        }
+        if (currentKeyword.isNotEmpty()) {
+            val kw = currentKeyword.lowercase()
+            list = list.filter { item ->
+                // 一次解密同时复用标题与正文，避免对同一条走两次缓存查询/解密
+                val (title, text) = DecryptCache.plain(item)
+                item.appName.lowercase().contains(kw) ||
+                item.packageName.lowercase().contains(kw) ||
+                title.lowercase().contains(kw) ||
+                text.lowercase().contains(kw) ||
+                (item.filterReason ?: "").lowercase().contains(kw) // 按命中规则/原因搜索
             }
-            if (currentKeyword.isNotEmpty()) {
-                val kw = currentKeyword.lowercase()
-                list = list.filter { item ->
-                    // 一次解密同时复用标题与正文，避免对同一条走两次缓存查询/解密
-                    val (title, text) = DecryptCache.plain(item)
-                    item.appName.lowercase().contains(kw) ||
-                    item.packageName.lowercase().contains(kw) ||
-                    title.lowercase().contains(kw) ||
-                    text.lowercase().contains(kw) ||
-                    (item.filterReason ?: "").lowercase().contains(kw) // 按命中规则/原因搜索
-                }
+        }
+        currentCoroutineContext().ensureActive()
+
+        // 概览计数（FR-H7）：一次遍历算完四个数，避免四次全表 count
+        var kept = 0
+        var filtered = 0
+        var learned = 0
+        var todoCount = 0
+        for (e in scopeAll) {
+            if (e.result == Result.KEPT) kept++ else filtered++
+            if (e.marked != null) learned++
+            if (todoIds.contains(e.id)) todoCount++
+        }
+        currentCoroutineContext().ensureActive()
+
+        // 只渲染最近 renderLimit 条，避免 25068 条全表解密 + DiffUtil 拖死首屏
+        val totalMatched = list.size
+        val hasMore = totalMatched > renderLimit
+        val visible = if (hasMore) list.take(renderLimit) else list
+
+        // 时间轴分组（含后台预解密）与 DiffUtil 差异计算同样在后台完成
+        val grouped = NotificationAdapter.group(visible, groupByDay = currentDay == null)
+        currentCoroutineContext().ensureActive()
+        val diff = adapter.computeDiff(grouped)
+        currentCoroutineContext().ensureActive()
+
+        val ms = (System.nanoTime() - t0) / 1_000_000f
+        lastComputeMs = ms.toLong()
+        lastRenderCount = visible.size
+        lastRenderLimit = renderLimit
+        PerfTracer.event("applyList-compute", "${String.format("%.1f", ms)} ms")
+
+        withContext(Dispatchers.Main) {
+            if (!isAdded || _binding == null || !fragmentVisible) return@withContext
+            adapter.applyDiff(grouped, diff)
+            binding.tvCount.text = getString(
+                R.string.history_count_summary, kept, filtered, learned
+            )
+            // v1.7.6 待办入口：副文案与角标随待办数量实时变化，0 项时弱化显示
+            binding.tvTodoEntrySub.text = if (todoCount > 0)
+                getString(R.string.todo_inbox_pending, todoCount)
+            else getString(R.string.todo_inbox_empty)
+            binding.tvTodoBadge.visibility = if (todoCount > 0) View.VISIBLE else View.GONE
+            if (todoCount > 0) {
+                binding.tvTodoBadge.text = if (todoCount > 99) "99+" else todoCount.toString()
             }
-            ensureActive()
+            binding.cardTodoEntry.alpha = if (todoCount > 0) 1f else 0.72f
 
-            // 概览计数（FR-H7）：一次遍历算完四个数，避免四次全表 count
-            var kept = 0
-            var filtered = 0
-            var learned = 0
-            var todoCount = 0
-            for (e in scopeAll) {
-                if (e.result == Result.KEPT) kept++ else filtered++
-                if (e.marked != null) learned++
-                if (todoIds.contains(e.id)) todoCount++
+            binding.btnLoadMore.visibility = if (hasMore) View.VISIBLE else View.GONE
+            if (hasMore) {
+                binding.btnLoadMore.text = "加载更多历史（已显示 ${visible.size} / $totalMatched 条）"
             }
-            ensureActive()
 
-            // 时间轴分组（含后台预解密）与 DiffUtil 差异计算同样在后台完成
-            val grouped = NotificationAdapter.group(list, groupByDay = currentDay == null)
-            ensureActive()
-            val diff = adapter.computeDiff(grouped)
-            ensureActive()
-
-            PerfTracer.event("applyList-compute", "${String.format("%.1f", (System.nanoTime() - t0) / 1_000_000f)} ms")
-
-            withContext(Dispatchers.Main) {
-                // 只提交最新一次结果，过期 diff 直接丢弃（防止 RecyclerView 状态错乱）
-                if (seq != applySeq || !isAdded || _binding == null) return@withContext
-                adapter.applyDiff(grouped, diff)
-                binding.tvCount.text = getString(
-                    R.string.history_count_summary, kept, filtered, learned
-                )
-                // v1.7.6 待办入口：副文案与角标随待办数量实时变化，0 项时弱化显示
-                binding.tvTodoEntrySub.text = if (todoCount > 0)
-                    getString(R.string.todo_inbox_pending, todoCount)
-                else getString(R.string.todo_inbox_empty)
-                binding.tvTodoBadge.visibility = if (todoCount > 0) View.VISIBLE else View.GONE
-                if (todoCount > 0) {
-                    binding.tvTodoBadge.text = if (todoCount > 99) "99+" else todoCount.toString()
-                }
-                binding.cardTodoEntry.alpha = if (todoCount > 0) 1f else 0.72f
-
-                binding.tvEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
-                binding.tvEmpty.text = if (currentDay != null || currentType != null ||
-                    currentKeyword.isNotEmpty() || currentFilter != FILTER_ALL)
-                    getString(R.string.history_no_result) else getString(R.string.empty_history)
-            }
+            binding.tvEmpty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+            binding.tvEmpty.text = if (currentDay != null || currentType != null ||
+                currentKeyword.isNotEmpty() || currentFilter != FILTER_ALL)
+                getString(R.string.history_no_result) else getString(R.string.empty_history)
         }
     }
 
     override fun onDestroyView() {
-        applyJob?.cancel()
         searchJob?.cancel()
         super.onDestroyView()
         _binding = null
