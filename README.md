@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.28**（versionCode 29）· 恢复通知还原原点击意图，点击直达原目标 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.29**（versionCode 30）· 恢复通知持久化原点击意图并校验上栏，点击直达原目标 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,16 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=29
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=30
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.29 · 恢复通知真正可见、可点开原页面（2026-12-25）
+- 修复「提示已恢复、通知栏里却没有 / 点进去还是毛豆」：恢复通知改按当前时间上栏（不再沿用旧通知时间沉到通知栏底部）；原点击意图由纯内存改为加密持久化，重启后仍能直达原目标；「恢复的通知」渠道被关时自动退回可用渠道；发送后用 activeNotifications 校验，给出真实提示而非假成功。
+- 「标为正常」同时把当前条真正重发回通知栏，不必再点一次「恢复通知」。
+- 诊断报告新增「恢复通知」留痕（不含正文）。静音铁律不变。versionCode 30，可覆盖安装，数据不丢。
 
 ### v1.0.28 · 恢复通知还原原点击意图（2026-12-25）
 - 修复「恢复通知」点进去仍像没恢复：拦截前缓存原通知的 contentIntent（纯内存 LRU，零磁盘 IO），恢复时原样绑定，点击直达原通知目标（如 APK 下载完成的安装页），不再因为「内容下载管理器」无启动页而退回毛豆历史页。

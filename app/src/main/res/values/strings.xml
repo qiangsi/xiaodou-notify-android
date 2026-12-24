@@ -48,6 +48,9 @@
     <string name="badge_filtered">已过滤</string>
     <string name="restore_notification">恢复通知</string>
     <string name="restored_toast">已恢复到通知栏</string>
+    <string name="restored_toast_original">已恢复到通知栏，点击可打开原页面</string>
+    <string name="restored_toast_fallback">已恢复到通知栏，点击打开应用</string>
+    <string name="restored_toast_failed">恢复失败：请在系统设置中开启本应用的通知权限</string>
     <string name="delete_record">删除记录</string>
     <string name="deleted_toast">已删除，可在设置中找回</string>
 
@@ -61,7 +64,7 @@
     <string name="mark_spam">标记为骚扰</string>
     <string name="mark_normal">标记为正常</string>
     <string name="marked_toast">已标注，模型已更新</string>
-    <string name="marked_normal_toast">已学习：该应用后续通知将正常提醒，不再收纳</string>
+    <string name="marked_normal_toast">已学习：该应用后续通知正常提醒，当前条已恢复到通知栏</string>
     <string name="recalled_notice">该消息已被发送方撤回/删除，此处为送达时的内容快照。</string>
 
     <!-- 规则 -->

@@ -66,6 +66,17 @@ object DiagnosticProbe {
         }
     }
 
+    /** v1.7.29：通知恢复留痕（只记包名/是否命中原跳转/是否真的上栏/渠道，绝不含正文） */
+    private val restoreLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun onRestore(pkg: String, hasOriginalIntent: Boolean, visible: Boolean, channel: String) {
+        val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        synchronized(restoreLog) {
+            restoreLog.add("$ts pkg=$pkg 原跳转=${if (hasOriginalIntent) "命中" else "未命中"} 上栏=${if (visible) "是" else "否"} $channel")
+            while (restoreLog.size > 8) restoreLog.removeAt(0)
+        }
+    }
+
     // ------------------------------------------------------------------
     // 钩子：由 NotificationMonitorService 调用
     // ------------------------------------------------------------------
@@ -315,6 +326,11 @@ object DiagnosticProbe {
         if (smsLines.isNotEmpty()) {
             sb.appendLine("短信判定（最近 ${smsLines.size} 条，不含正文）：")
             smsLines.forEach { sb.appendLine("  $it") }
+        }
+        val restoreLines = synchronized(restoreLog) { restoreLog.toList() }
+        if (restoreLines.isNotEmpty()) {
+            sb.appendLine("恢复通知（最近 ${restoreLines.size} 条，不含正文）：")
+            restoreLines.forEach { sb.appendLine("  $it") }
         }
         sb.appendLine()
 

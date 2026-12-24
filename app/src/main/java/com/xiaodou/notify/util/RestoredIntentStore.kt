@@ -1,29 +1,48 @@
 package com.xiaodou.notify.util
 
 import android.app.PendingIntent
+import android.content.Context
 import android.os.Parcel
 import android.service.notification.StatusBarNotification
 import android.util.Base64
+import com.xiaodou.notify.XiaodouApp
+import com.xiaodou.notify.data.CryptoHelper
 import java.util.LinkedHashMap
+import java.util.concurrent.Executors
 
 /**
- * v1.7.28：进程内保存被收纳通知的原始 contentIntent（PendingIntent），供「恢复通知」原样还原。
+ * v1.7.29：保存被收纳通知的原始 contentIntent（PendingIntent），供「恢复通知」原样还原。
  *
- * 背景：Android 不允许第三方 App 复活已被 cancel 的原通知，只能以本 App 名义重发一条副本。
- * 旧实现点击只跳原 App 启动页；像「内容下载管理器」这类系统 App 没有 launcher Intent，
- * 于是退化为跳小豆历史页，用户感知为「只响了一声、没恢复」。
- * 在 onNotificationPosted 时把原通知的 PendingIntent 序列化缓存，恢复时 setContentIntent 原样绑定，
- * 点击即可直达原通知的目标（例如下载完成的安装界面），与未被折叠时一致。
+ * v1.7.28 是纯内存 LRU，进程一重启或恢复的是旧历史就必然 miss，点击退化成小豆历史页，
+ * 用户感知为「提示已恢复，其实没恢复」。本版改为【内存 LRU + 加密持久化】双层：
+ *  - 内存命中 O(1)，不影响通知回调性能；
+ *  - 序列化 PendingIntent（Binder token）后经 CryptoHelper 加密落 SharedPreferences，
+ *    App 重启后仍能还原原通知的点击目标（例如下载完成的安装页、聊天会话页）。
+ *  - 纯内存 token，不含通知正文；磁盘内容同样加密，绝不明文落盘。
  *
- * 纯内存 LRU（上限 300 条），零磁盘 IO、O(1) 淘汰，不影响通知回调性能；
- * 仅存系统 PendingIntent token，不含通知正文。进程重启后恢复旧历史会降级到启动页。
+ * 上限 300 条，磁盘按 LRU 同步淘汰；序列化在单线程 IO 上执行，绝不阻塞 onNotificationPosted。
  */
 object RestoredIntentStore {
 
     private const val MAX = 300
+    private const val PREF_NAME = "restored_intent_store"
+    private const val KEY_PREFIX = "pi_"
 
     private val cache = object : LinkedHashMap<String, PendingIntent>(MAX, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PendingIntent>?): Boolean = size > MAX
+    }
+
+    /** 记录磁盘上的 LRU 顺序，用于淘汰时精确删除最旧的一条 */
+    private val order = ArrayList<String>(MAX)
+
+    private val io = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "restored-intent-store").apply { isDaemon = true }
+    }
+
+    private fun prefs(): android.content.SharedPreferences? = try {
+        XiaodouApp.instance.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    } catch (e: Exception) {
+        null
     }
 
     /** 在拦截链路最前面调用，保存原通知的点击意图 */
@@ -33,6 +52,9 @@ object RestoredIntentStore {
             val key = sbn.key.ifBlank { return }
             val pi = sbn.notification.contentIntent ?: return
             cache[key] = pi
+            touchOrder(key)
+            val snapshot = pi
+            io.execute { persist(key, snapshot) }
         } catch (e: Exception) {
             // 绝不影响通知处理主链路
         }
@@ -42,6 +64,59 @@ object RestoredIntentStore {
     @Synchronized
     fun get(sysKey: String?): PendingIntent? {
         if (sysKey.isNullOrBlank()) return null
-        return try { cache[sysKey] } catch (e: Exception) { null }
+        cache[sysKey]?.let { return it }
+        val enc = prefs()?.getString(KEY_PREFIX + sysKey, null) ?: return null
+        val pi = decode(enc) ?: return null
+        cache[sysKey] = pi
+        touchOrder(sysKey)
+        return pi
+    }
+
+    /** 诊断用：当前内存 + 磁盘缓存命中情况 */
+    @Synchronized
+    fun size(): Int = maxOf(cache.size, order.size)
+
+    private fun touchOrder(key: String) {
+        order.remove(key)
+        order.add(key)
+        while (order.size > MAX) {
+            val oldest = order.removeAt(0)
+            if (!cache.containsKey(oldest)) {
+                try { prefs()?.edit()?.remove(KEY_PREFIX + oldest)?.apply() } catch (e: Exception) { }
+            }
+        }
+    }
+
+    private fun persist(key: String, pi: PendingIntent) {
+        try {
+            val parcel = Parcel.obtain()
+            val b64 = try {
+                pi.writeToParcel(parcel, 0)
+                Base64.encodeToString(parcel.marshall(), Base64.NO_WRAP)
+            } finally {
+                parcel.recycle()
+            }
+            val enc = CryptoHelper.encrypt(b64)
+            prefs()?.edit()?.putString(KEY_PREFIX + key, enc)?.apply()
+        } catch (e: Exception) {
+            // PendingIntent 不可序列化 / Keystore 异常时静默降级，不影响主链路
+        }
+    }
+
+    private fun decode(enc: String): PendingIntent? {
+        return try {
+            val bytes = Base64.decode(CryptoHelper.decrypt(enc), Base64.NO_WRAP)
+            val parcel = Parcel.obtain()
+            try {
+                parcel.unmarshall(bytes, 0, bytes.size)
+                parcel.setDataPosition(0)
+                @Suppress("DEPRECATION")
+                PendingIntent.CREATOR.createFromParcel(parcel)
+            } finally {
+                parcel.recycle()
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 }

@@ -94,14 +94,20 @@ class NotificationDetailActivity : AppCompatActivity() {
             app.database.aiFeedbackDao().insert(
                 AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = label)
             )
-            // v1.7.27：标为正常要同时「立即恢复」——当前条改回已保留、从保护中收纳盒移除并刷新汇总，
-            // 否则用户看到汇总计数不变，会以为学习放行没生效。
+            // v1.7.29：「标为正常」同时把当前这条真正重发回通知栏，
+            // 避免用户只点了「标为正常」却看不到这条通知回来，还要再点一次「恢复通知」。
             if (label == 0) {
+                val title = CryptoHelper.decrypt(e.titleEnc)
                 if (e.result != Result.KEPT) {
                     dao.update(e.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
                 }
-                if (FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, CryptoHelper.decrypt(e.titleEnc))) {
-                    NotificationBridge.showFolded(this@NotificationDetailActivity)
+                val removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
+                withContext(Dispatchers.Main) {
+                    if (removed) NotificationBridge.showFolded(this@NotificationDetailActivity)
+                    NotificationBridge.showRestored(
+                        this@NotificationDetailActivity, e.id, title,
+                        CryptoHelper.decrypt(e.textEnc), e.appName, e.packageName, e.timestamp, e.sysKey
+                    )
                 }
             }
             withContext(Dispatchers.Main) {
@@ -131,11 +137,16 @@ class NotificationDetailActivity : AppCompatActivity() {
             val removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
             withContext(Dispatchers.Main) {
                 if (removed) NotificationBridge.showFolded(this@NotificationDetailActivity)
-                NotificationBridge.showRestored(
+                val outcome = NotificationBridge.showRestored(
                     this@NotificationDetailActivity, e.id, title, text,
                     e.appName, e.packageName, e.timestamp, e.sysKey
                 )
-                Toast.makeText(this@NotificationDetailActivity, R.string.restored_toast, Toast.LENGTH_SHORT).show()
+                val msgRes = when {
+                    !outcome.visible -> R.string.restored_toast_failed
+                    outcome.hasOriginalIntent -> R.string.restored_toast_original
+                    else -> R.string.restored_toast_fallback
+                }
+                Toast.makeText(this@NotificationDetailActivity, msgRes, Toast.LENGTH_SHORT).show()
                 entity = e.copy(result = Result.KEPT, filterReason = "用户已恢复到通知栏")
                 render(entity!!)
             }

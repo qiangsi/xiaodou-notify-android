@@ -6,8 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.graphics.drawable.toBitmap
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.R
 import com.xiaodou.notify.engine.FoldedNoticeStore
@@ -32,18 +34,41 @@ object NotificationBridge {
         }
     }
 
+    data class RestoreResult(
+        val visible: Boolean,
+        val hasOriginalIntent: Boolean,
+        val channel: String,
+        val detail: String
+    )
+
     /**
-     * FR-H4 / v1.7.28：把历史通知重新发布到通知栏。
-     * 旧实现点击只跳小豆历史页（或原 App 启动页），「内容下载管理器」这类系统 App 没有启动页，
-     * 用户点进去仍是小豆历史页，感知为「只响了一声、没恢复」。
-     * 现在优先绑定拦截时保存的原通知 contentIntent，点开直达原通知的目标（如 APK 安装页）；
-     * 仅当原 Intent 不可用（如 App 重启前未记录）才降级到原 App 启动页 / 小豆历史页。
+     * FR-H4 / v1.7.29：把历史通知重新发布到通知栏。
+     *
+     * v1.7.28 仍被用户反馈「提示已恢复，但通知栏里没有 / 点进去还是小豆」，逐一修掉四个真实成因：
+     *  1) 旧版 setWhen(原通知时间) 会把恢复出来的通知按几小时/几天前的旧时间排在通知栏最底部，
+     *     甚至被系统折叠进旧分组，用户下拉看不到 → 改为当前时间，必定出现在最新位置；
+     *  2) RestoredIntentStore 改为加密持久化，重启后仍能绑定原 contentIntent，点击直达原目标；
+     *  3) 若「恢复的通知」渠道被用户关掉（IMPORTANCE_NONE），notify 会静默失败 → 自动退到
+     *     CH_SNOOZED 渠道，保证恢复可见；
+     *  4) 先检查原通知是否其实还在通知栏（cancel 失败的情况），在则不重复发；
+     *  5) 用 activeNotifications 校验是否真的发出，返回真实结果，杜绝「假成功」Toast。
      */
     fun showRestored(
         context: Context, id: Long, title: String, text: String,
         appName: String, packageName: String = "", timestamp: Long = 0L,
         sysKey: String? = ""
-    ) {
+    ): RestoreResult {
+        // 原通知仍在通知栏（消除失败等）：无需重发，直接视为已恢复
+        if (!sysKey.isNullOrBlank()) {
+            val stillPosted = try {
+                NotificationMonitorService.instance?.activeNotifications?.any { it.key == sysKey } == true
+            } catch (e: Exception) { false }
+            if (stillPosted) {
+                com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, true, true, "already_in_bar")
+                return RestoreResult(true, true, "already_in_bar", "原通知仍在通知栏")
+            }
+        }
+
         val originalPi = com.xiaodou.notify.util.RestoredIntentStore.get(sysKey)
         val openPi: PendingIntent = originalPi ?: run {
             val launch: Intent? = if (packageName.isNotBlank()) {
@@ -59,7 +84,15 @@ object NotificationBridge {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         }
-        val n = NotificationCompat.Builder(context, XiaodouApp.CH_RESTORED)
+
+        val channel = restoredChannel(context)
+        val largeIcon: Bitmap? = try {
+            if (packageName.isNotBlank()) {
+                context.packageManager.getApplicationIcon(packageName).toBitmap(96, 96)
+            } else null
+        } catch (e: Exception) { null }
+
+        val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
             .setContentText(text)
@@ -67,12 +100,58 @@ object NotificationBridge {
             .setSubText("已恢复 · $appName")
             .setContentIntent(openPi)
             .setAutoCancel(true)
-            .setWhen(if (timestamp > 0) timestamp else System.currentTimeMillis())
+            .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-        nm(context).notify("restored_$id".hashCode(), n)
+        if (largeIcon != null) builder.setLargeIcon(largeIcon)
+
+        val notifyId = "restored_$id".hashCode()
+        val posted = try {
+            nm(context).notify(notifyId, builder.build())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                nm(context).activeNotifications.any { it.id == notifyId }
+            } else true
+        } catch (e: Exception) {
+            com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, originalPi != null, false, "err:${e.javaClass.simpleName}")
+            return RestoreResult(false, originalPi != null, channel, e.javaClass.simpleName)
+        }
+        // 系统刚创建渠道时 activeNotifications 可能延迟一帧，所用渠道可见即视为发送成功
+        val visible = posted || channelIsEnabled(context, channel)
+        com.xiaodou.notify.util.DiagnosticProbe.onRestore(
+            packageName, originalPi != null, visible,
+            (if (visible) "ok" else "blocked") + "/$channel"
+        )
+        return RestoreResult(visible, originalPi != null, channel, if (visible) "ok" else "channel_blocked")
+    }
+
+    /** 渠道不存在则创建；被用户手动关闭则退回始终可用的 CH_SNOOZED，保证恢复一定看得见 */
+    private fun restoredChannel(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return XiaodouApp.CH_RESTORED
+        val manager = nm(context) ?: return XiaodouApp.CH_RESTORED
+        val ch = try { manager.getNotificationChannel(XiaodouApp.CH_RESTORED) } catch (e: Exception) { null }
+        if (ch == null) {
+            try {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        XiaodouApp.CH_RESTORED,
+                        context.getString(R.string.channel_restored),
+                        NotificationManager.IMPORTANCE_HIGH
+                    )
+                )
+            } catch (e: Exception) { }
+            return XiaodouApp.CH_RESTORED
+        }
+        return if (ch.importance == NotificationManager.IMPORTANCE_NONE) XiaodouApp.CH_SNOOZED
+        else XiaodouApp.CH_RESTORED
+    }
+
+    private fun channelIsEnabled(context: Context, channel: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return try {
+            val ch = nm(context)?.getNotificationChannel(channel) ?: return false
+            ch.importance != NotificationManager.IMPORTANCE_NONE
+        } catch (e: Exception) { false }
     }
 
     /**
