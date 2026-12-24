@@ -20,11 +20,17 @@ class UndoReceiver : BroadcastReceiver() {
                 val app = context.applicationContext as com.xiaodou.notify.XiaodouApp
                 val entity = app.database.notificationDao().getById(id)
                 if (entity != null) {
+                    val title = CryptoHelper.decrypt(entity.titleEnc)
+                    val removed = com.xiaodou.notify.engine.FoldedNoticeStore.remove(context, entity.appName, title)
+                    if (removed) NotificationBridge.showFolded(context)
                     NotificationBridge.showRestored(
                         context, entity.id,
-                        CryptoHelper.decrypt(entity.titleEnc),
+                        title,
                         CryptoHelper.decrypt(entity.textEnc),
-                        entity.appName
+                        entity.appName,
+                        entity.packageName,
+                        entity.timestamp,
+                        entity.sysKey
                     )
                     app.database.notificationDao().update(entity.copy(result = Result.KEPT, filterReason = "用户撤销恢复"))
                 }

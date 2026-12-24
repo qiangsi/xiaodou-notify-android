@@ -70,6 +70,22 @@ object FoldedNoticeStore {
         return list.size
     }
 
+    /** v1.7.27：用户恢复/标为正常后，把对应条目从「保护中」收纳盒移除，避免汇总仍显示已恢复的通知 */
+    fun remove(ctx: Context, app: String, title: String): Boolean {
+        val list = load(ctx).toMutableList()
+        val key = title.replace(SEP, " ").replace('\n', ' ').take(20)
+        val idx = list.indexOfFirst { e ->
+            e.app == app && (e.title == title || key.isNotBlank() && e.title.startsWith(key))
+        }
+        if (idx < 0) return false
+        list.removeAt(idx)
+        cache = list
+        Prefs(ctx).foldedNotices = list.joinToString("\n") { e ->
+            listOf(e.time.toString(), e.app, e.title, e.reason).joinToString(SEP)
+        }
+        return true
+    }
+
     fun clear(ctx: Context) {
         cache = emptyList()
         Prefs(ctx).foldedNotices = ""

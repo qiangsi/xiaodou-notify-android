@@ -339,6 +339,10 @@ class NotificationMonitorService : NotificationListenerService() {
 
         val category = categorize(sbn, finalTitle, finalText)
 
+        // v1.7.28：拦截前同步保存原通知的 contentIntent（PendingIntent），
+        // 保证任何 dismiss 发生前已落内存，供「恢复通知」原样绑定、点击直达原目标。
+        com.xiaodou.notify.util.RestoredIntentStore.save(sbn)
+
         app.appScope.launch {
             // 排除第二档：记录但不过滤，直接落库后返回
             val excludedNoFilter = app.prefs.isExcluded(pkg) && !app.prefs.excludeNoRecord

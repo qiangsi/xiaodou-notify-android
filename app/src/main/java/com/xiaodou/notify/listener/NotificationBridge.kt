@@ -32,21 +32,44 @@ object NotificationBridge {
         }
     }
 
-    /** FR-H4：把历史通知以本 App 名义重新发布到通知栏 */
-    fun showRestored(context: Context, id: Long, title: String, text: String, appName: String) {
-        val openPi = PendingIntent.getActivity(
-            context, id.toInt(),
-            Intent(context, MainActivity::class.java).putExtra("open_history", true),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    /**
+     * FR-H4 / v1.7.28：把历史通知重新发布到通知栏。
+     * 旧实现点击只跳小豆历史页（或原 App 启动页），「内容下载管理器」这类系统 App 没有启动页，
+     * 用户点进去仍是小豆历史页，感知为「只响了一声、没恢复」。
+     * 现在优先绑定拦截时保存的原通知 contentIntent，点开直达原通知的目标（如 APK 安装页）；
+     * 仅当原 Intent 不可用（如 App 重启前未记录）才降级到原 App 启动页 / 小豆历史页。
+     */
+    fun showRestored(
+        context: Context, id: Long, title: String, text: String,
+        appName: String, packageName: String = "", timestamp: Long = 0L,
+        sysKey: String? = ""
+    ) {
+        val originalPi = com.xiaodou.notify.util.RestoredIntentStore.get(sysKey)
+        val openPi: PendingIntent = originalPi ?: run {
+            val launch: Intent? = if (packageName.isNotBlank()) {
+                try {
+                    context.packageManager.getLaunchIntentForPackage(packageName)?.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                } catch (e: Exception) { null }
+            } else null
+            val openIntent = launch ?: Intent(context, MainActivity::class.java).putExtra("open_history", true)
+            PendingIntent.getActivity(
+                context, id.toInt(), openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
         val n = NotificationCompat.Builder(context, XiaodouApp.CH_RESTORED)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSubText("来源：$appName")
+            .setSubText("已恢复 · $appName")
             .setContentIntent(openPi)
             .setAutoCancel(true)
+            .setWhen(if (timestamp > 0) timestamp else System.currentTimeMillis())
+            .setShowWhen(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         nm(context).notify("restored_$id".hashCode(), n)
