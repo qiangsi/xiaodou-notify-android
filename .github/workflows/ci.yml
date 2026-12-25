@@ -14,9 +14,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      # v1.0.33：ubuntu-latest 镜像自带 Android SDK，不再用 setup-android@v3
+      # （该 action 会执行 sdkmanager tools，旧 tools 包已下架，CI 在编译前就红）
       - name: Install Android SDK 35
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK" --licenses > /dev/null 2>&1 || true
+          "$SDK" "platforms;android-35" "build-tools;35.0.0"
       - name: Unit tests, lint and release build
         run: ./gradlew testReleaseUnitTest assembleAndroidTest lintRelease assembleRelease --no-daemon
       - name: Upload unsigned release APK
