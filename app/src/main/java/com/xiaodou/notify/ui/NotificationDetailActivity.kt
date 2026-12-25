@@ -137,13 +137,9 @@ class NotificationDetailActivity : AppCompatActivity() {
         val e = entity ?: return
         lifecycleScope.launch(Dispatchers.IO) {
             val dao = app.database.notificationDao()
-            val fb = app.database.aiFeedbackDao()
-            // v1.7.27：恢复通知 = 放行该 App 后续通知 + 当前条改回已保留 + 从收纳盒移除 + 重发可点开原 App 的通知
-            // v1.7.31：放行改为显式白名单，不再依赖 AI 学习计数。
-            app.prefs.addWhitelisted(e.packageName)
-            if (fb.countByPackage(e.packageName, 0) == 0 && fb.countByPackage(e.packageName, 1) == 0) {
-                fb.insert(AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = 0))
-            }
+            // v1.7.36：恢复通知只把这一条放回通知栏（并从收纳盒移除），不再静默把整个 App 加入白名单、
+            // 也不写学习样本——否则用户只想恢复一条，却连带把该 App 后续通知全部放行。
+            // 要把整个 App 设为不过滤，请显式点「标为正常」（有明确文案告知加入白名单）。
             val title = CryptoHelper.decrypt(e.titleEnc)
             val text = CryptoHelper.decrypt(e.textEnc)
             val outcome = NotificationBridge.showRestored(

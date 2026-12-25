@@ -167,6 +167,11 @@
             android:name=".listener.UndoReceiver"
             android:exported="false" />
 
+        <!-- v1.7.36：推迟提醒到点触发（AlarmManager 拉起，进程被杀也能按时提醒） -->
+        <receiver
+            android:name=".listener.SnoozeReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".listener.CodeCopyReceiver"
             android:exported="false" />

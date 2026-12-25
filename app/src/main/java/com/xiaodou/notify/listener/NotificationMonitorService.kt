@@ -15,11 +15,13 @@ import com.xiaodou.notify.data.FilterRule
 import com.xiaodou.notify.data.NotificationEntity
 import com.xiaodou.notify.data.Result
 import com.xiaodou.notify.engine.ActionExecutor
+import com.xiaodou.notify.engine.DedupePolicy
 import com.xiaodou.notify.engine.FeedbackNoticeFilter
 import com.xiaodou.notify.engine.LearnPolicy
 import com.xiaodou.notify.engine.FoldedNoticeStore
 import com.xiaodou.notify.engine.MatchContext
 import com.xiaodou.notify.engine.NoticePolicy
+import com.xiaodou.notify.engine.PipelinePolicy
 import com.xiaodou.notify.engine.RuleEngine
 import com.xiaodou.notify.engine.SpamScorer
 import com.xiaodou.notify.util.DiagnosticProbe
@@ -215,6 +217,53 @@ class NotificationMonitorService : NotificationListenerService() {
         fun isMarketingSms(sbn: StatusBarNotification?, sender: String, body: String): Boolean =
             smsMarketingReason(sbn, sender, body) != null
 
+        /**
+         * v1.7.36：从 extras 提取正文（与主流程同源），供消除前内容复核与主流程共用。
+         */
+        fun extractTextFrom(extras: Bundle?): String {
+            if (extras == null) return ""
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+            val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            if (lines != null && lines.isNotEmpty()) {
+                val joined = lines.joinToString(" | ") { it.toString() }
+                if (joined.isNotBlank()) return joined
+            }
+            // MessagingStyle：取最后一条消息文本（android.messages 为 Parcelable[] Bundle）
+            val msgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            }
+            if (!msgs.isNullOrEmpty()) {
+                val last = msgs.lastOrNull()
+                if (last is Bundle) {
+                    val m = last.getCharSequence("text")?.toString()
+                    if (!m.isNullOrBlank()) return m
+                }
+            }
+            return ""
+        }
+
+        /** v1.7.36：主流程最终标题/正文（含 TITLE_BIG 与 ticker 兜底），用于消除前一致性复核 */
+        fun titleTextOf(sbn: StatusBarNotification): Pair<String, String> {
+            val extras = try { sbn.notification.extras } catch (e: Exception) { null }
+            val rawTitle = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                ?: extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString() ?: ""
+            val rawText = extractTextFrom(extras)
+            val ticker = try { sbn.notification.tickerText?.toString() } catch (e: Exception) { null }
+            val title = rawTitle.ifEmpty { ticker ?: "" }
+            val text = rawText.ifEmpty { ticker ?: "" }
+            return title to text
+        }
+
+        /** v1.7.36：同一版本判定 = key 相同 + postTime 相同 + 标题/正文一致 */
+        fun isSamePosted(a: StatusBarNotification, b: StatusBarNotification): Boolean {
+            if (a.key != b.key || a.postTime != b.postTime) return false
+            return titleTextOf(a) == titleTextOf(b)
+        }
+
         /** v1.7.20：滚动清理节流——避免每条通知都让 Room invalidate 整张 notifications 表 */
         @Volatile
         private var lastCleanupAt = 0L
@@ -258,13 +307,16 @@ class NotificationMonitorService : NotificationListenerService() {
             app.appScope.launch {
                 val active = try { activeNotifications } catch (e: Exception) { null } ?: return@launch
                 val dao = app.database.notificationDao()
-                val candidates = active.filter { it.packageName != applicationContext.packageName }
+                val candidates = active.filter {
+                    it.packageName != applicationContext.packageName && !PipelinePolicy.isGroupSummary(it.notification.flags)
+                }
                 if (candidates.size > 200) {
                     DiagnosticProbe.onBackgroundError("补扫仅补录最新 200 条，其余 ${candidates.size - 200} 条跳过")
                 }
                 candidates.take(200).forEach { sbn ->
                     val exists = try {
-                        dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).isNotEmpty()
+                        dao.findIdByKeyAndPostTime(sbn.key, sbn.postTime) != null ||
+                            dao.findIdByPackageAndPostTime(sbn.packageName, sbn.postTime) != null
                     } catch (e: Exception) { false }
                     if (!exists) onNotificationPosted(sbn, recordOnly = true)
                 }
@@ -303,6 +355,8 @@ class NotificationMonitorService : NotificationListenerService() {
         val app = applicationContext as? XiaodouApp ?: return
         val pkg = sbn.packageName
         if (pkg == applicationContext.packageName) return // 忽略自身通知
+        // v1.7.36：分组摘要通知不单独落库/过滤，避免摘要与子通知重复记录、误消除整组
+        if (PipelinePolicy.isGroupSummary(sbn.notification.flags)) return
 
         // 排除 App（FR-E8 两档语义）
         if (app.prefs.isExcluded(pkg) && app.prefs.excludeNoRecord) return
@@ -343,13 +397,14 @@ class NotificationMonitorService : NotificationListenerService() {
             )
 
             // 1) 加密落库（FR-H1）——加密失败拒绝存储，绝不落明文
+            val postTime = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis()
             val entity = try {
                 NotificationEntity(
                     packageName = pkg,
                     appName = appName,
                     titleEnc = CryptoHelper.encrypt(finalTitle),
                     textEnc = CryptoHelper.encrypt(finalText),
-                    timestamp = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis(),
+                    timestamp = postTime,
                     channel = sbn.notification.channelId,
                     sysKey = sbn.key,
                     category = category
@@ -360,19 +415,41 @@ class NotificationMonitorService : NotificationListenerService() {
                 return@launch // 加密失败：不落库，保护隐私
             }
             val dao = app.database.notificationDao()
-            // v1.7.35：同 key 通知更新（postTime 变化）不重复落库、不重复过滤
-            val already = try {
-                dao.findIdForRemoved(sbn.key, pkg, sbn.postTime).isNotEmpty()
-            } catch (e: Exception) { false }
-            if (already) return@launch
-            val id = try {
-                dao.insert(entity)
-            } catch (e: Exception) {
-                DiagnosticProbe.onRecordFail("insert: ${e.javaClass.simpleName}")
-                return@launch
+            // v1.7.36：只对「同 key + 同 postTime」去重（同一条通知的重复回调）；
+            // 同 key 但 postTime 变化 → 原地更新旧记录并重新走过滤，复用固定通知 id 的 App 不再被历史记录永久吞掉。
+            val samePostId = try { dao.findIdByKeyAndPostTime(sbn.key, postTime) } catch (e: Exception) { null }
+            val sameKeyRow = if (samePostId == null) {
+                try { dao.findLatestByKey(sbn.key) } catch (e: Exception) { null }
+            } else null
+            var saved: NotificationEntity = entity
+            when (DedupePolicy.decide(samePostId != null, sameKeyRow != null)) {
+                DedupePolicy.Action.SKIP_DUPLICATE -> return@launch
+                DedupePolicy.Action.UPDATE_EXISTING -> {
+                    val prev = sameKeyRow!!
+                    // 迟到的旧回调（postTime 早于库中版本）直接丢弃，不得用旧内容覆盖新版本
+                    if (prev.timestamp > postTime) return@launch
+                    // 原地覆盖：保留 id，清掉上一次的结果/标注/移除原因，随后重新走完整过滤流水线
+                    saved = entity.copy(id = prev.id, marked = null, removedReason = null)
+                    try {
+                        dao.update(saved)
+                    } catch (e: Exception) {
+                        DiagnosticProbe.onRecordFail("update: ${e.javaClass.simpleName}")
+                        return@launch
+                    }
+                    DiagnosticProbe.onRecorded()
+                }
+                DedupePolicy.Action.INSERT_NEW -> {
+                    val newId = try {
+                        dao.insert(entity)
+                    } catch (e: Exception) {
+                        DiagnosticProbe.onRecordFail("insert: ${e.javaClass.simpleName}")
+                        return@launch
+                    }
+                    DiagnosticProbe.onRecorded()
+                    saved = entity.copy(id = newId)
+                }
             }
-            DiagnosticProbe.onRecorded()
-            var saved = entity.copy(id = id)
+            val id = saved.id
             if (recordOnly) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "断连期补录（只记录不过滤）"))
                 return@launch
@@ -386,8 +463,8 @@ class NotificationMonitorService : NotificationListenerService() {
             // v1.7.32 全局优先级表（P0-1 / P0-3 / P0-4 重构）：
             //   用户白名单 → 全局暂停 → VIP 守护 → 排除档位 → 系统反馈
             //   → KEEP 规则（可否决一切消除） → 全局保护类别（code/auth/call/media/ongoing）
-            //   → 营销短信 → 学习放行 → 普通短信 → 睡眠静默 → 收纳模式
-            //   → 智能静音 → 规则(DISMISS/MUTE 等) → AI → 验证码复制
+            //   → 营销短信 → 学习放行 → 睡眠静默 → 收纳模式（普通短信豁免）
+            //   → 智能静音 → 规则(DISMISS/MUTE 等) → 普通短信放行 → AI → 验证码复制
             // 所有消除段统一走 dismissSbn 实查，失败写「消除失败」且不改判为已收纳。
 
             // 消除并校验统一走成员方法 dismissVerified（Kotlin 不允许在 suspend lambda 内
@@ -455,10 +532,6 @@ class NotificationMonitorService : NotificationListenerService() {
                 DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=$smsReason -> 营销收纳")
                 return@launch
             }
-            if (smsPkg) {
-                DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=普通短信 -> 正常提醒")
-            }
-
             // 8) 学习放行：v1.7.35 改为 30 天窗口 + 最近标注可撤销 + 严格多数，
             //    不再「一次标正常 => 永久整 App 放行」。普通短信放行后移到规则之后。
             val feedbackDao = app.database.aiFeedbackDao()
@@ -476,11 +549,13 @@ class NotificationMonitorService : NotificationListenerService() {
             if (app.prefs.sleepSilence) {
                 if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "睡眠静默")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "睡眠静默（已收纳）"))
+                if (smsPkg) DiagnosticProbe.onSmsDecision(pkg, "普通短信 -> 睡眠静默（已收纳）")
                 return@launch
             }
 
-            // 10) 收纳模式：普通通知默认折叠进「保护中」
-            if (app.prefs.inboxMode) {
+            // 10) 收纳模式：普通通知默认折叠进「保护中」；v1.7.36 起普通短信豁免（PipelinePolicy.inboxFolds），
+            //     否则默认收纳开启时普通短信会在这里先被折叠，根本走不到后面的「短信（正常提醒）」放行段。
+            if (PipelinePolicy.inboxFolds(smsPkg, app.prefs.inboxMode)) {
                 if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "收纳模式")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "已收纳（收纳模式）"))
                 return@launch
@@ -490,6 +565,7 @@ class NotificationMonitorService : NotificationListenerService() {
             if (ActionExecutor.shouldSmartMute(applicationContext, pkg, category, app.prefs)) {
                 if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "智能静音")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "智能静音（已收纳）"))
+                if (smsPkg) DiagnosticProbe.onSmsDecision(pkg, "普通短信 -> 智能静音（已收纳）")
                 return@launch
             }
 
@@ -502,20 +578,23 @@ class NotificationMonitorService : NotificationListenerService() {
                 )
                 if (outcome.applied && outcome.result == Result.RULE) {
                     dao.update(saved.copy(result = outcome.result, filterReason = outcome.reason))
+                    if (smsPkg) DiagnosticProbe.onSmsDecision(pkg, "普通短信 -> 命中规则「${match.rule.name}」（${outcome.result}）")
                     if (app.prefs.undoEnabled && match.rule.action == Actions.DISMISS) {
                         NotificationBridge.showUndo(applicationContext, id, finalTitle)
                     }
                 } else {
                     saved = saved.copy(filterReason = match.reason + "；" + outcome.reason)
                     dao.update(saved)
+                    if (smsPkg) DiagnosticProbe.onSmsDecision(pkg, "普通短信 -> 命中规则「${match.rule.name}」未生效（${outcome.result}）")
                 }
                 maybeCodeCopy(app, category, finalTitle, finalText, saved)
                 return@launch
             }
 
-            // 12.5) v1.7.35：普通短信默认放行，但不再压过用户非 KEEP 规则；
-            //       放在规则之后、AI 之前，AI 打分也不会把普通短信收进收纳盒。
+            // 12.5) v1.7.36：普通短信在睡眠/收纳（已豁免短信）/智能静音与规则之后、AI 之前放行。
+            //       诊断只在真正走到放行段时写「正常提醒」，被前序阶段处理时不再误报。
             if (smsPkg) {
+                DiagnosticProbe.onSmsDecision(pkg, "普通短信 -> 正常提醒")
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
                 maybeCodeCopy(app, category, finalTitle, finalText, saved)
                 return@launch
@@ -555,6 +634,13 @@ class NotificationMonitorService : NotificationListenerService() {
         finalTitle: String,
         reason: String
     ): Boolean {
+        // v1.7.36：消除前复核通知栏里同 key 的仍是本次评估的那一条（postTime + 内容一致）；
+        // 已被 App 更新成新版本时绝不误删新通知，也不拿旧内容覆盖库里新版本（新回调会重走流水线）。
+        val current = try { activeNotifications?.firstOrNull { it.key == sbn.key } } catch (e: Exception) { null }
+        if (current != null && !isSamePosted(sbn, current)) {
+            DiagnosticProbe.onDismissFail("$reason：通知已更新，放弃消除旧版本")
+            return false
+        }
         com.xiaodou.notify.util.RestoredIntentStore.save(sbn)
         val removed = dismissSbn(sbn)
         if (!removed) {
@@ -645,30 +731,7 @@ class NotificationMonitorService : NotificationListenerService() {
      * 正文多来源兜底。很多 IM/社交 App 把正文放在不同字段，
      * 只取 EXTRA_TEXT 会漏掉大量通知，导致「来通知但历史里看不到」。
      */
-    private fun extractText(extras: Bundle): String {
-        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
-        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
-        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        if (lines != null && lines.isNotEmpty()) {
-            val joined = lines.joinToString(" | ") { it.toString() }
-            if (joined.isNotBlank()) return joined
-        }
-        // MessagingStyle：取最后一条消息文本（android.messages 为 Parcelable[] Bundle）
-        val msgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        }
-        if (!msgs.isNullOrEmpty()) {
-            val last = msgs.lastOrNull()
-            if (last is Bundle) {
-                val m = last.getCharSequence("text")?.toString()
-                if (!m.isNullOrBlank()) return m
-            }
-        }
-        return ""
-    }
+    private fun extractText(extras: Bundle): String = extractTextFrom(extras)
 
     /** 通知类型分类：验证码 / 账号授权 / 常驻 / 媒体 / 普通（FR-H2 类型筛选） */
     private fun categorize(sbn: StatusBarNotification, title: String, text: String): String {
@@ -693,7 +756,8 @@ class NotificationMonitorService : NotificationListenerService() {
         val app = applicationContext as? XiaodouApp ?: return
         app.appScope.launch {
             val dao = app.database.notificationDao()
-            val id = dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).firstOrNull()
+            val id = dao.findIdByKeyAndPostTime(sbn.key, sbn.postTime)
+                ?: dao.findIdByPackageAndPostTime(sbn.packageName, sbn.postTime)
                 ?: return@launch
             dao.setRemovedReason(id, "left_notification_shade")
         }

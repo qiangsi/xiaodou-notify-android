@@ -38,6 +38,22 @@ object NotificationBridge {
         return waitUntilGone(key, null, -1, null)
     }
 
+    /**
+     * v1.7.36：取消前复核通知栏里同 key 的活动通知是否仍是本次评估的同一条
+     * （postTime 与标题/正文一致）。已被 App 更新成新版本时返回 false，绝不误删新通知；
+     * 通知已不在栏里则走 cancel() 的实查逻辑。
+     */
+    fun cancelVerified(key: String, postTime: Long, title: String, text: String): Boolean {
+        val current = try {
+            NotificationMonitorService.instance?.activeNotifications?.firstOrNull { it.key == key }
+        } catch (e: Exception) { null }
+        if (current != null) {
+            val (curTitle, curText) = NotificationMonitorService.titleTextOf(current)
+            if (current.postTime != postTime || curTitle != title || curText != text) return false
+        }
+        return cancel(key)
+    }
+
     /** 双路消除（key + package/tag/id），适配三星/Android 17 会话与分组通知；实查确认 */
     fun cancelSbn(
         key: String, pkg: String, id: Int, tag: String?

@@ -1,8 +1,6 @@
 package com.xiaodou.notify.engine
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.speech.tts.TextToSpeech
 import com.xiaodou.notify.XiaodouApp
 import com.xiaodou.notify.data.Actions
@@ -14,7 +12,6 @@ import com.xiaodou.notify.util.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /** 规则动作执行结果 */
 data class ActionOutcome(
@@ -29,7 +26,6 @@ data class ActionOutcome(
  */
 object ActionExecutor {
 
-    private val handler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
 
     fun execute(
@@ -47,7 +43,7 @@ object ActionExecutor {
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "无法消除：缺少系统通知标识（旧版本记录）")
             } else {
-                val removed = NotificationBridge.cancel(key)
+                val removed = NotificationBridge.cancelVerified(key, entity.timestamp, decryptedTitle, decryptedText)
                 if (!removed) {
                     DiagnosticProbe.onDismissFail("规则拦截:${entity.packageName}")
                     ActionOutcome(false, Result.KEPT, "消除失败：系统未移除该通知，已保留")
@@ -63,7 +59,7 @@ object ActionExecutor {
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "无法静默消除：缺少系统通知标识（旧版本记录）")
             } else {
-                val removed = NotificationBridge.cancel(key)
+                val removed = NotificationBridge.cancelVerified(key, entity.timestamp, decryptedTitle, decryptedText)
                 if (!removed) {
                     DiagnosticProbe.onDismissFail("规则静默:${entity.packageName}")
                     ActionOutcome(false, Result.KEPT, "消除失败：系统未移除该通知，已保留")
@@ -78,12 +74,12 @@ object ActionExecutor {
             val key = entity.sysKey
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "推迟失败：缺少系统通知标识（旧版本记录）")
-            } else if (!NotificationBridge.cancel(key)) {
+            } else if (!NotificationBridge.cancelVerified(key, entity.timestamp, decryptedTitle, decryptedText)) {
                 DiagnosticProbe.onDismissFail("规则推迟:${entity.packageName}")
                 ActionOutcome(false, Result.KEPT, "推迟失败：系统未移除原通知，已保留")
             } else {
                 foldIntoSummary(context, entity, decryptedTitle, "规则推迟")
-                snooze(context, entity, param, decryptedTitle, decryptedText)
+                snooze(context, entity, param)
                 ActionOutcome(true, Result.RULE, "已推迟并加入待办")
             }
         }
@@ -111,7 +107,7 @@ object ActionExecutor {
             } else {
                 scope.launch(Dispatchers.IO) {
                     val ok = WebhookSender.send(param, decryptedTitle, decryptedText, entity)
-                    if (!ok) DiagnosticProbe.onBackgroundError("Webhook 转发失败：$param")
+                    if (!ok) DiagnosticProbe.onBackgroundError("Webhook 转发失败：${WebhookSender.hostOf(param)}")
                 }
                 ActionOutcome(false, Result.KEPT, "转发已提交后台（结果见诊断）")
             }
@@ -127,12 +123,11 @@ object ActionExecutor {
         } catch (e: Exception) { }
     }
 
-    private fun snooze(context: Context, entity: NotificationEntity, param: String, title: String, text: String) {
+    private fun snooze(context: Context, entity: NotificationEntity, param: String) {
         val minutes = param.toIntOrNull()?.coerceIn(1, 1440) ?: 10
         (context.applicationContext as? XiaodouApp)?.prefs?.addTodo(entity.id)
-        handler.postDelayed({
-            NotificationBridge.showSnoozed(context, entity.id, title, text)
-        }, TimeUnit.MINUTES.toMillis(minutes.toLong()))
+        // v1.7.36：持久化 + AlarmManager 调度，进程被杀/重启后仍按时提醒（旧 Handler 随进程一起消失）
+        SnoozeScheduler.schedule(context, entity.id, minutes)
     }
 
     /** 返回是否成功提交朗读；TTS 初始化是异步的，措辞不声称「已朗读完成」 */

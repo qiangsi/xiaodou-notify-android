@@ -201,7 +201,7 @@
 
     <!-- 设置补充 -->
     <string name="settings_inbox_mode">收纳模式（通知栏保持干净）</string>
-    <string name="settings_inbox_mode_desc">开启后，除验证码/账号授权/来电/媒体/常驻、白名单、守护词和你显式设为「保留」的规则外，其余通知默认折叠进「保护中」。规则与 AI 不会误删上述重要类别；关闭则只拦截营销骚扰。</string>
+    <string name="settings_inbox_mode_desc">开启后，除验证码/账号授权/普通短信/来电/媒体/常驻、白名单、守护词和你显式设为「保留」的规则外，其余通知默认折叠进「保护中」。规则与 AI 不会误删上述重要类别；关闭则只拦截营销骚扰。</string>
     <string name="settings_exclude_apps">排除应用</string>
     <string name="settings_user_whitelist">白名单应用（标为正常）</string>
     <string name="settings_user_whitelist_empty">白名单为空：在通知详情页点「标记为正常」即可加入，该应用后续通知一律不过滤</string>

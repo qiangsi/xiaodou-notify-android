@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.35**（versionCode 36）· 核心逻辑返工：学习衰减、打分器、竞态与动作真实结果 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.36**（versionCode 37）· 验收返工：同 key 仅同 postTime 去重、普通短信收纳豁免，补齐恢复/推迟/Webhook/摘要/消除复核残留 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,17 +35,27 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=36
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=37
 └── README.md
 ```
 
-## 判定口径（v1.7.35 / v1.0.35）
+## 判定口径（v1.7.36 / v1.0.36）
 - **授权通知**：只有 `NoticePolicy.AUTH_PACKAGES` 精确包名表与 `com.google.android.gms.` 子模块前缀下的通知，命中授权关键词才升级为 `auth` 保护类别。未列入的银行/第三方授权通知按普通通知处理，可能被收纳盒收起但不会静默丢弃；可在详情页点「标为正常」加入白名单。
-- **短信**：默认短信应用与已知 ROM 短信包名精确表内才走营销判定；普通短信默认放行，但放行位于用户自定义规则之后、AI 打分之前，非 KEEP 规则仍可执行，AI 也不会把普通短信收进收纳盒。
+- **短信**：默认短信应用与已知 ROM 短信包名精确表内才走营销判定；普通短信豁免收纳模式（默认收纳开启也不会折叠），仍受用户自定义规则约束，规则之后、AI 之前放行；诊断只在实际放行时记「正常提醒」。
 - **学习放行**：30 天窗口内该 App「正常」标注严格多于「骚扰」、且最近一次标注为「正常」才放行；标骚扰或标注过期立即失效。
 - **AI 阈值**：下限 50，不能拖到 0；离线打分模型按标注时间衰减并缓存复用。
 
 ## 更新记录
+
+### v1.0.36 · 验收返工：修复同 key 去重与普通短信收纳回归，补齐残留（2026-12-25）
+- 同 key 去重回归修复：落库去重只认「同 sysKey + 同 postTime」；同 key 但 postTime 变化改为原地更新旧记录（保留 id、清掉上次结果/标注/移除原因）并重新走完过滤流水线，复用固定通知 id 的 App 不再在历史保留期内被永久吞掉；迟到的旧回调（postTime 早于库中版本）直接丢弃。抽出纯 Kotlin `DedupePolicy` 并补单测。
+- 普通短信回归修复：收纳模式按包名豁免普通短信（`PipelinePolicy.inboxFolds`），默认收纳开启时不再先被折叠；普通短信仍在规则之后、AI 之前放行，诊断只在真正放行时写「正常提醒」，被睡眠/智能静音/规则处理时如实记录对应去向。抽出 `PipelinePolicy` 锁定流水线顺序并补单测。
+- 「恢复通知」不再静默加整 App 白名单、也不再写学习样本：只恢复当前条并从收纳盒移除；要把整个 App 设为不过滤需显式点「标为正常」（有明示文案）。
+- 推迟提醒持久化：`SnoozeScheduler` 把待办写入 SharedPreferences 并用 AlarmManager 到点拉起 `SnoozeReceiver`，进程被杀/手机重启后按持久化条目重新下发，不再丢提醒；`SnoozePlan` 纯逻辑配单测。
+- Webhook 失败诊断与日志只记域名（`WebhookSender.hostOf`），不再输出带 token/query 的完整 URL。
+- 分组摘要通知过滤：`FLAG_GROUP_SUMMARY` 通知不单独落库/过滤，补扫也跳过，避免摘要与子通知重复记录或误消除整组。
+- 消除前复核：`dismissVerified` 与规则动作取消前先核对通知栏同 key 活动通知的 postTime 与标题/正文，已被更新则放弃消除旧版本，不误删新通知。
+- 单测扩到 22 个（PolicyTest 12 + FallbackMigrationTest 5 + V1036RegressionTest 5，覆盖同 key 去重决策、普通短信收纳豁免与流水线顺序、summary 过滤、推迟计划持久化）。无成就轻量版，静音铁律不变。versionCode 37，可覆盖安装，数据不丢。
 
 ### v1.0.35 · 核心逻辑返工：学习衰减、打分器、竞态与动作真实结果（2026-12-25）
 - 学习放行不再「一次标正常 = 永久整 App 放行」：新增纯 Kotlin `LearnPolicy`，30 天窗口内严格多数、最近一次标注必须是「正常」、标注过期自动失效；标骚扰立即撤销放行。DAO 增加窗口计数/最近标注/最近标注时间查询，Room schema 无变化。

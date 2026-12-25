@@ -24,6 +24,12 @@ object WebhookSender {
         put("category", e.category ?: JSONObject.NULL)
     }
 
+    /** v1.7.36：诊断/日志只记域名——Webhook URL 可能带 token/query，绝不整串进诊断或 logcat */
+    fun hostOf(url: String): String = try {
+        val host = java.net.URI(url).host
+        if (host.isNullOrBlank()) "(无域名)" else host.lowercase()
+    } catch (e: Exception) { "(地址无法解析)" }
+
     /**
      * 发送并重试：仅对 5xx / 网络异常重试，最多 2 次，指数退避。
      * v1.7.35：由 ActionExecutor 放到后台协程执行，超时收紧到 3 秒，不阻塞过滤链。
@@ -40,7 +46,7 @@ object WebhookSender {
             attempt++
             if (attempt < 2) Thread.sleep(500L * (1 shl (attempt - 1)))
         }
-        Log.w("XiaodouWebhook", "转发失败：重试 2 次后仍失败")
+        Log.w("XiaodouWebhook", "转发失败(${hostOf(url)})：重试 2 次后仍失败")
         return false
     }
 
@@ -56,7 +62,7 @@ object WebhookSender {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             conn.responseCode
         } catch (e: Exception) {
-            Log.w("XiaodouWebhook", "请求异常: ${e.message}")
+            Log.w("XiaodouWebhook", "请求异常(${hostOf(url)}): ${e.javaClass.simpleName}")
             -1
         } finally {
             conn?.disconnect()

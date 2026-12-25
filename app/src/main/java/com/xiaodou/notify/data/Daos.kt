@@ -105,12 +105,20 @@ interface NotificationDao {
     suspend fun setRemovedReason(id: Long, reason: String)
 
     /**
-     * v1.7.20：按 sysKey 或「包名 + postTime」精确定位一条通知的 id。
-     * 旧实现为每条移除事件取回最近 300 行完整实体（含 Base64 密文）再内存匹配，
-     * 在收纳模式下（每条通知都会被消除）IO 与 GC 压力被成倍放大。
+     * v1.7.36：去重必须精确到「同 sysKey + 同 postTime」。
+     * 旧查询 `sysKey = :key OR (...)` 只要历史里有同 key 记录就命中，复用固定通知 id 的 App
+     * 后续通知在历史保留期内永不落库、永不过滤。
      */
-    @Query("SELECT id FROM notifications WHERE sysKey = :key OR (packageName = :pkg AND timestamp = :postTime) ORDER BY timestamp DESC LIMIT 1")
-    suspend fun findIdForRemoved(key: String, pkg: String, postTime: Long): List<Long>
+    @Query("SELECT id FROM notifications WHERE sysKey = :key AND timestamp = :postTime ORDER BY id DESC LIMIT 1")
+    suspend fun findIdByKeyAndPostTime(key: String, postTime: Long): Long?
+
+    /** v1.7.36：同 key 最新一条记录（postTime 变化时原地更新旧记录，不新增行） */
+    @Query("SELECT * FROM notifications WHERE sysKey = :key ORDER BY timestamp DESC, id DESC LIMIT 1")
+    suspend fun findLatestByKey(key: String): NotificationEntity?
+
+    /** v1.7.36：旧记录 sysKey 为空时按「包名 + postTime」定位（移除事件兜底） */
+    @Query("SELECT id FROM notifications WHERE packageName = :pkg AND timestamp = :postTime ORDER BY id DESC LIMIT 1")
+    suspend fun findIdByPackageAndPostTime(pkg: String, postTime: Long): Long?
 
     @Query("SELECT COUNT(*) FROM notifications")
     suspend fun countAll(): Int
