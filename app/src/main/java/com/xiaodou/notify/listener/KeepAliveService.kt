@@ -9,8 +9,21 @@ import android.os.IBinder
 class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // v1.7.32：监听权限被撤销时不再常驻守护通知，避免空占通知栏
+        if (!com.xiaodou.notify.util.isListenerEnabled(this)) {
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Exception) { }
+            try { stopSelf() } catch (e: Exception) { }
+            return START_NOT_STICKY
+        }
         // v1.7.17：守护通知统一由 NotificationBridge 构建，收纳的不重要通知折叠进同一条
-        startForeground(GUARD_ID, NotificationBridge.guardNotification(this))
+        try {
+            startForeground(GUARD_ID, NotificationBridge.guardNotification(this))
+        } catch (e: Exception) {
+            // Android 12+ 后台启动限制或渠道异常：交给看门狗下一周期，绝不崩进程
+            com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError("startForeground: ${e.javaClass.simpleName}")
+            try { stopSelf() } catch (ignored: Exception) { }
+            return START_STICKY
+        }
         KeepAliveJobService.schedule(applicationContext)
         return START_STICKY
     }
@@ -37,8 +50,13 @@ class KeepAliveService : Service() {
         private const val GUARD_ID = 1001
 
         fun start(context: Context) {
-            val i = Intent(context, KeepAliveService::class.java)
-            context.startForegroundService(i)
+            try {
+                val i = Intent(context, KeepAliveService::class.java)
+                context.startForegroundService(i)
+            } catch (e: Exception) {
+                // 后台启动限制：绝不向上抛异常崩进程，交给看门狗下个周期
+                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError("KeepAliveService.start: ${e.javaClass.simpleName}")
+            }
         }
     }
 }

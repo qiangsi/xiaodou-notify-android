@@ -60,16 +60,38 @@ object RestoredIntentStore {
         }
     }
 
-    /** 恢复时读取原点击意图；未命中返回 null */
+    /** 恢复时读取原点击意图；未命中返回 null。命中后即删除令牌，避免长期驻留。 */
     @Synchronized
     fun get(sysKey: String?): PendingIntent? {
         if (sysKey.isNullOrBlank()) return null
-        cache[sysKey]?.let { return it }
-        val enc = prefs()?.getString(KEY_PREFIX + sysKey, null) ?: return null
-        val pi = decode(enc) ?: return null
-        cache[sysKey] = pi
-        touchOrder(sysKey)
+        val pi = cache[sysKey] ?: run {
+            val enc = prefs()?.getString(KEY_PREFIX + sysKey, null) ?: return null
+            val decoded = decode(enc) ?: return null
+            cache[sysKey] = decoded
+            touchOrder(sysKey)
+            decoded
+        }
+        remove(sysKey)
         return pi
+    }
+
+    /** 删除单条缓存（恢复后或清空数据时调用） */
+    @Synchronized
+    fun remove(sysKey: String?) {
+        if (sysKey.isNullOrBlank()) return
+        cache.remove(sysKey)
+        order.remove(sysKey)
+        try { prefs()?.edit()?.remove(KEY_PREFIX + sysKey)?.apply() } catch (e: Exception) { }
+    }
+
+    /** v1.7.32：清空数据时一并清除令牌缓存 */
+    @Synchronized
+    fun clear(ctx: Context) {
+        cache.clear()
+        order.clear()
+        try {
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        } catch (e: Exception) { }
     }
 
     /** 诊断用：当前内存 + 磁盘缓存命中情况 */

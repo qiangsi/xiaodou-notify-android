@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.31**（versionCode 32）· 标记为正常即加入用户白名单、该应用后续通知一律不过滤 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.32**（versionCode 33）· 判定优先级统一、消除/恢复实查、应用锁与隐私加固 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,21 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=32
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=33
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.32 · 判定优先级统一、消除/恢复实查、应用锁与隐私加固（2026-12-25）
+- 抽取全局 `NoticePolicy` 豁免表：`code/auth/call/media/ongoing` 永不进入任何消除段；KEEP 规则前置到营销/睡眠/收纳/AI 之前，可显式否决一切消除；全局暂停改为真正的「只记录不过滤」。
+- 营销短信移到暂停/KEEP/保护类别之后，剔除「账单/积分/到期」等服务类弱词与 106/95 号段直判，链接需推广词佐证，验证码前段无条件保护，银行/运营商服务短信不再误杀。
+- `SmsMarketingPolicy` / `NoticePolicy` 纯 Kotlin 无 Android 依赖，配套 JVM 单测；Room 导出 schema + 迁移测试 + GitHub Actions CI（test/lint/assembleRelease）。
+- 消除与恢复全部 `activeNotifications` 实查：取消失败写「消除失败」且不改判已收纳；恢复失败不再弹「已恢复」；标正常/撤销均按真实结果改库。
+- 监听重绑 disable 带 `DONT_KILL_APP` 并限频 1 小时；`instance` volatile、只清自己；连接后补扫；看门狗不再周期 toggle；appScope 异常处理器落诊断。
+- 历史页改 DAO 分页 + SQL 筛选/计数，导出分批流式写 CSV，不再整表进内存。
+- 安全加固：应用锁冷启动必验、敏感设置统一重验、PIN/安全问题失败限流 + PBKDF2 + 换盐 + 答案遮罩；加密降级显眼告知与自动回迁、自愈不再删 Keystore 密钥；备份全排除；收纳盒标题加密；导入 Webhook 规则默认禁用且只接受 https，列表明示目的地域名；恢复通知锁屏改 PRIVATE + publicVersion 占位。
+- 静音铁律不变。versionCode 33，可覆盖安装，数据不丢。
 
 ### v1.0.31 · 标记为正常即加入白名单、不过滤（2026-12-25）
 - 在通知详情页点「标记为正常」现在直接把该应用加入独立的用户白名单（持久化，不与排除应用/情景模式混用）；该应用后续所有通知只加密落库，穿透营销短信、睡眠静默、收纳模式、智能静音、规则与 AI，一律不过滤。

@@ -48,6 +48,7 @@
     <string name="badge_filtered">已过滤</string>
     <string name="restore_notification">恢复通知</string>
     <string name="restored_toast">已恢复到通知栏</string>
+    <string name="restored_lock_screen_hint">有一条已恢复的通知，解锁后查看</string>
     <string name="restored_toast_original">已恢复到通知栏，点击可打开原页面</string>
     <string name="restored_toast_fallback">已恢复到通知栏，点击打开应用</string>
     <string name="restored_toast_failed">恢复失败：请在系统设置中开启本应用的通知权限</string>
@@ -65,6 +66,7 @@
     <string name="mark_normal">标记为正常</string>
     <string name="marked_toast">已标注，模型已更新</string>
     <string name="marked_normal_toast">已加入白名单：该应用后续通知不再过滤，当前条已恢复到通知栏</string>
+    <string name="marked_normal_restore_failed">已加入白名单：该应用后续通知不再过滤，但当前条恢复失败，请检查通知权限</string>
     <string name="recalled_notice">该消息已被发送方撤回/删除，此处为送达时的内容快照。</string>
 
     <!-- 规则 -->
@@ -199,7 +201,7 @@
 
     <!-- 设置补充 -->
     <string name="settings_inbox_mode">收纳模式（通知栏保持干净）</string>
-    <string name="settings_inbox_mode_desc">开启后，除验证码/来电/媒体/常驻和你守护、排除的应用外，所有通知默认折叠进「保护中」汇总，不再逐条出现在通知栏。关闭则只拦截营销骚扰。</string>
+    <string name="settings_inbox_mode_desc">开启后，除验证码/账号授权/来电/媒体/常驻、白名单、守护词和你显式设为「保留」的规则外，其余通知默认折叠进「保护中」。规则与 AI 不会误删上述重要类别；关闭则只拦截营销骚扰。</string>
     <string name="settings_exclude_apps">排除应用</string>
     <string name="settings_user_whitelist">白名单应用（标为正常）</string>
     <string name="settings_user_whitelist_empty">白名单为空：在通知详情页点「标记为正常」即可加入，该应用后续通知一律不过滤</string>
@@ -244,6 +246,7 @@
     <string name="app_lock_pin_mismatch">两次输入不一致，请重设</string>
     <string name="app_lock_pin_invalid">密码长度需为 4-6 位数字</string>
     <string name="app_lock_pin_wrong">密码错误，请重试</string>
+    <string name="app_lock_rate_limited">输错次数过多，请 %1$d 秒后再试</string>
     <string name="app_lock_pin_set_done">应用锁密码已设置</string>
     <string name="app_lock_change_pin">修改应用锁密码</string>
     <string name="app_lock_use_biometric">改用指纹/锁屏密码</string>
@@ -263,7 +266,8 @@
     <string name="rule_export">导出规则</string>
     <string name="rule_import">导入规则</string>
     <string name="rule_export_done">规则已导出</string>
-    <string name="rule_import_done">已导入 %1$d 条规则（跳过 %2$d 条重名）</string>
+    <string name="rule_import_done">已导入 %1$d 条规则（跳过 %2$d 条重名/不合规）</string>
+    <string name="rule_import_webhook_pending">%1$d 条 Webhook 规则已默认禁用，请逐条核对目的地域名后再手动启用</string>
     <string name="rule_import_failed">导入失败：文件格式不正确</string>
 
     <!-- FR-E6 多主题 -->
@@ -407,6 +411,9 @@
     <string name="settings_status_permission">通知使用权</string>
     <string name="settings_status_listener">监听服务</string>
     <string name="settings_status_filter">过滤引擎</string>
+    <string name="settings_status_crypto">加密存储</string>
+    <string name="settings_crypto_ok">Android Keystore</string>
+    <string name="settings_crypto_fallback">⚠ 已降级本地密钥（Keystore 不可用，重启后自动回迁）</string>
     <string name="settings_status_on">运行中</string>
     <string name="settings_status_off">已断开</string>
     <string name="settings_status_filter_on">已开启 · 命中规则或 AI 判定后自动处理</string>

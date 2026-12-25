@@ -44,9 +44,14 @@ object ActionExecutor {
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "无法消除：缺少系统通知标识（旧版本记录）")
             } else {
-                NotificationBridge.cancel(key)
-                foldIntoSummary(context, entity, decryptedTitle, "规则拦截")
-                ActionOutcome(true, Result.RULE, "已收纳")
+                val removed = NotificationBridge.cancel(key)
+                if (!removed) {
+                    com.xiaodou.notify.util.DiagnosticProbe.onDismissFail("规则拦截:${entity.packageName}")
+                    ActionOutcome(false, Result.KEPT, "消除失败：系统未移除该通知，已保留")
+                } else {
+                    foldIntoSummary(context, entity, decryptedTitle, "规则拦截")
+                    ActionOutcome(true, Result.RULE, "已收纳")
+                }
             }
         }
         Actions.MUTE -> {
@@ -56,9 +61,14 @@ object ActionExecutor {
             if (key.isNullOrEmpty()) {
                 ActionOutcome(false, Result.KEPT, "无法静默消除：缺少系统通知标识（旧版本记录）")
             } else {
-                NotificationBridge.cancel(key)
-                foldIntoSummary(context, entity, decryptedTitle, "规则静默")
-                ActionOutcome(true, Result.RULE, "已静默收纳")
+                val removed = NotificationBridge.cancel(key)
+                if (!removed) {
+                    com.xiaodou.notify.util.DiagnosticProbe.onDismissFail("规则静默:${entity.packageName}")
+                    ActionOutcome(false, Result.KEPT, "消除失败：系统未移除该通知，已保留")
+                } else {
+                    foldIntoSummary(context, entity, decryptedTitle, "规则静默")
+                    ActionOutcome(true, Result.RULE, "已静默收纳")
+                }
             }
         }
         Actions.SNOOZE -> {

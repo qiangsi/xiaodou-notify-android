@@ -23,15 +23,50 @@ object NotificationBridge {
 
     private fun nm(context: Context) = context.getSystemService(NotificationManager::class.java)
 
-    /** 通过监听器用系统 key 精确消除通知 */
+    /**
+     * 通过监听器用系统 key 精确消除通知，并用 activeNotifications 实查确认消失。
+     * v1.7.32：不再「调用没抛异常就算成功」，杜绝假成功。
+     */
     fun cancel(key: String): Boolean {
         val service = NotificationMonitorService.instance ?: return false
-        return try {
+        if (key.isBlank()) return false
+        try {
             service.cancelNotification(key)
-            true
         } catch (e: Exception) {
-            false
+            return false
         }
+        return waitUntilGone(key, null, -1, null)
+    }
+
+    /** 双路消除（key + package/tag/id），适配三星/Android 17 会话与分组通知；实查确认 */
+    fun cancelSbn(
+        key: String, pkg: String, id: Int, tag: String?
+    ): Boolean {
+        val service = NotificationMonitorService.instance ?: return false
+        try {
+            if (key.isNotBlank()) service.cancelNotification(key)
+        } catch (e: Exception) { }
+        try {
+            service.cancelNotification(pkg, tag, id)
+        } catch (e: Exception) { }
+        return waitUntilGone(key, pkg, id, tag)
+    }
+
+    /** 短重试 3 次实查是否真的从通知栏消失 */
+    private fun waitUntilGone(
+        key: String, pkg: String?, id: Int, tag: String?
+    ): Boolean {
+        for (attempt in 0..2) {
+            val stillPosted = try {
+                NotificationMonitorService.instance?.activeNotifications?.any { sbn ->
+                    (key.isNotBlank() && sbn.key == key) ||
+                        (pkg != null && sbn.packageName == pkg && sbn.id == id && sbn.tag == tag)
+                } == true
+            } catch (e: Exception) { false }
+            if (!stillPosted) return true
+            if (attempt < 2) Thread.sleep(40)
+        }
+        return false
     }
 
     data class RestoreResult(
@@ -92,6 +127,13 @@ object NotificationBridge {
             } else null
         } catch (e: Exception) { null }
 
+        // 锁屏不泄露通知正文：公开版本只显示应用名与「已恢复通知」占位（P1 安全）
+        val publicVersion = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setContentTitle(appName)
+            .setContentText(context.getString(R.string.restored_lock_screen_hint))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
@@ -102,25 +144,29 @@ object NotificationBridge {
             .setAutoCancel(true)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
         if (largeIcon != null) builder.setLargeIcon(largeIcon)
 
         val notifyId = "restored_$id".hashCode()
-        val posted = try {
-            nm(context).notify(notifyId, builder.build())
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                nm(context).activeNotifications.any { it.id == notifyId }
-            } else true
+        var visible = false
+        var detail = "blocked"
+        try {
+            val manager = nm(context) ?: return RestoreResult(false, originalPi != null, channel, "no_manager")
+            manager.notify(notifyId, builder.build())
+            // 只认 activeNotifications 实查（删掉「渠道开着即视为成功」的假成功兜底）
+            for (attempt in 0..2) {
+                visible = manager.activeNotifications.any { it.id == notifyId }
+                if (visible) { detail = "ok"; break }
+                if (attempt < 2) Thread.sleep(40)
+            }
         } catch (e: Exception) {
             com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, originalPi != null, false, "err:${e.javaClass.simpleName}")
             return RestoreResult(false, originalPi != null, channel, e.javaClass.simpleName)
         }
-        // 系统刚创建渠道时 activeNotifications 可能延迟一帧，所用渠道可见即视为发送成功
-        val visible = posted || channelIsEnabled(context, channel)
         com.xiaodou.notify.util.DiagnosticProbe.onRestore(
-            packageName, originalPi != null, visible,
-            (if (visible) "ok" else "blocked") + "/$channel"
+            packageName, originalPi != null, visible, "$detail/$channel"
         )
         return RestoreResult(visible, originalPi != null, channel, if (visible) "ok" else "channel_blocked")
     }

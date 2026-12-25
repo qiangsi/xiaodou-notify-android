@@ -6,8 +6,8 @@ import com.xiaodou.notify.R
  * 应用锁备用恢复（v1.4.0）。
  *
  * 目的：用户忘记 PIN 时，凭预先设置的安全问题答案重置 PIN，避免启用应用锁后被永久锁在门外。
- * 与 [PinHelper] 同样只保存「盐 + SHA-256(盐+归一化答案)」，绝不存明文答案。
- * 这是纯数据层工具，UI（题型选择、输入框）由设置页负责。
+ * 与 [PinHelper] 同样只保存「随机盐 + PBKDF2(盐+归一化答案)」，绝不存明文答案。
+ * 每次设置都更换新盐；兼容旧 SHA-256 并在验证成功时自动升级。
  */
 object LockRecovery {
 
@@ -26,14 +26,20 @@ object LockRecovery {
     fun setRecovery(prefs: Prefs, questionIndex: Int, answer: String) {
         require(questionIndex in QUESTIONS.indices) { "invalid question index" }
         require(answer.trim().length >= 2) { "answer too short" }
-        if (prefs.recoverySalt.isBlank()) prefs.recoverySalt = PinHelper.newSalt()
+        prefs.recoverySalt = PinHelper.newSalt()
         prefs.recoveryQuestionIndex = questionIndex
         prefs.recoveryHash = PinHelper.hash(normalize(answer), prefs.recoverySalt)
     }
 
     fun verify(prefs: Prefs, answer: String): Boolean {
         if (!hasRecovery(prefs)) return false
-        return PinHelper.hash(normalize(answer), prefs.recoverySalt) == prefs.recoveryHash
+        val norm = normalize(answer)
+        val (ok, legacy) = PinHelper.verifySecret(prefs.recoveryHash, prefs.recoverySalt, norm)
+        if (ok && legacy) {
+            prefs.recoverySalt = PinHelper.newSalt()
+            prefs.recoveryHash = PinHelper.hash(norm, prefs.recoverySalt)
+        }
+        return ok
     }
 
     fun clear(prefs: Prefs) {

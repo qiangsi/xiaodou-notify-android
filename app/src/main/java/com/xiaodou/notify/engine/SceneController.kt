@@ -65,8 +65,9 @@ object SceneController {
                 prefs.muteDurationSec = 120
             }
             SLEEP -> {
-                // 睡眠：只记录不打扰，长静音兜底
-                prefs.filterPaused = true
+                // 睡眠：使用独立 sleepSilence 标志静默消除，不打开全局暂停过滤
+                // （v1.7.32：filterPaused 已提前到所有过滤之前，二者不能同时置位）
+                prefs.filterPaused = false
                 prefs.smartMuteEnabled = true
                 prefs.muteThreshold = 2
                 prefs.muteDurationSec = 480

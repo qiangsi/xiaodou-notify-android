@@ -98,29 +98,35 @@ class NotificationDetailActivity : AppCompatActivity() {
             // v1.7.31：「标为正常」= 显式加入用户白名单，该应用后续任何通知都不过滤
             // （穿透营销短信/睡眠静默/收纳模式/智能静音/规则/AI），同时把当前条重发回通知栏。
             // 「标记为骚扰」则从白名单移除，避免两种显式标记互相矛盾。
+            var restoredOk = true
+            var removed = false
             if (label == 0) {
                 app.prefs.addWhitelisted(e.packageName)
                 val title = CryptoHelper.decrypt(e.titleEnc)
-                if (e.result != Result.KEPT || e.filterReason != "用户白名单（不过滤）") {
-                    dao.update(e.copy(result = Result.KEPT, filterReason = "用户白名单（不过滤）"))
-                }
-                val removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
-                withContext(Dispatchers.Main) {
-                    if (removed) NotificationBridge.showFolded(this@NotificationDetailActivity)
-                    NotificationBridge.showRestored(
-                        this@NotificationDetailActivity, e.id, title,
-                        CryptoHelper.decrypt(e.textEnc), e.appName, e.packageName, e.timestamp, e.sysKey
-                    )
+                val text = CryptoHelper.decrypt(e.textEnc)
+                // v1.7.32：在 IO 线程调用（内部有实查重试），按真实结果改库，杜绝假成功
+                val outcome = NotificationBridge.showRestored(
+                    this@NotificationDetailActivity, e.id, title, text,
+                    e.appName, e.packageName, e.timestamp, e.sysKey
+                )
+                restoredOk = outcome.visible
+                if (restoredOk) {
+                    if (e.result != Result.KEPT || e.filterReason != "用户白名单（不过滤）") {
+                        dao.update(e.copy(result = Result.KEPT, filterReason = "用户白名单（不过滤）"))
+                    }
+                    removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
                 }
             } else {
                 app.prefs.removeWhitelisted(e.packageName)
             }
             withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    this@NotificationDetailActivity,
-                    if (label == 0) R.string.marked_normal_toast else R.string.marked_toast,
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (removed) NotificationBridge.showFolded(this@NotificationDetailActivity)
+                val msg = when {
+                    label == 1 -> R.string.marked_toast
+                    restoredOk -> R.string.marked_normal_toast
+                    else -> R.string.marked_normal_restore_failed
+                }
+                Toast.makeText(this@NotificationDetailActivity, msg, Toast.LENGTH_SHORT).show()
                 entity = dao.getById(e.id)
                 entity?.let { render(it) }
             }
@@ -138,24 +144,27 @@ class NotificationDetailActivity : AppCompatActivity() {
             if (fb.countByPackage(e.packageName, 0) == 0 && fb.countByPackage(e.packageName, 1) == 0) {
                 fb.insert(AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = 0))
             }
-            dao.update(e.copy(result = Result.KEPT, filterReason = "用户已恢复到通知栏"))
             val title = CryptoHelper.decrypt(e.titleEnc)
             val text = CryptoHelper.decrypt(e.textEnc)
-            val removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
+            val outcome = NotificationBridge.showRestored(
+                this@NotificationDetailActivity, e.id, title, text,
+                e.appName, e.packageName, e.timestamp, e.sysKey
+            )
+            val removed = if (outcome.visible) {
+                dao.update(e.copy(result = Result.KEPT, filterReason = "用户已恢复到通知栏"))
+                FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
+            } else false
+            val updated = if (outcome.visible) e.copy(result = Result.KEPT, filterReason = "用户已恢复到通知栏") else e
             withContext(Dispatchers.Main) {
                 if (removed) NotificationBridge.showFolded(this@NotificationDetailActivity)
-                val outcome = NotificationBridge.showRestored(
-                    this@NotificationDetailActivity, e.id, title, text,
-                    e.appName, e.packageName, e.timestamp, e.sysKey
-                )
                 val msgRes = when {
                     !outcome.visible -> R.string.restored_toast_failed
                     outcome.hasOriginalIntent -> R.string.restored_toast_original
                     else -> R.string.restored_toast_fallback
                 }
                 Toast.makeText(this@NotificationDetailActivity, msgRes, Toast.LENGTH_SHORT).show()
-                entity = e.copy(result = Result.KEPT, filterReason = "用户已恢复到通知栏")
-                render(entity!!)
+                entity = updated
+                render(updated)
             }
         }
     }

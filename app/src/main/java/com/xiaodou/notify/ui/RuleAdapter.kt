@@ -59,6 +59,11 @@ class RuleAdapter(
         if (r.chargingOnly) parts += "仅充电"
         if (r.screenOffOnly) parts += "仅锁屏"
         parts += "→ ${actionName(r.action)}"
+        // v1.7.32（P1 安全）：Webhook 规则在列表明示外发目的地域名，便于启用前核对
+        if (r.action == Actions.WEBHOOK && r.actionParam.isNotBlank()) {
+            val host = try { java.net.URI(r.actionParam).host.orEmpty() } catch (e: Exception) { "" }
+            if (host.isNotBlank()) parts += "目的地: $host"
+        }
         return parts.joinToString(" · ")
     }
 

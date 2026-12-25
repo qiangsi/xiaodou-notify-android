@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.xiaodou.notify.XiaodouApp
+import kotlinx.coroutines.launch
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -53,11 +54,17 @@ object CryptoHelper {
     var lastError: String = ""
         private set
 
+    /** v1.7.32：Keystore 恢复后自动回迁是否已完成 */
+    @Volatile
+    var fallbackMigrated: Boolean = false
+        private set
+
     private fun getOrCreateKey(): SecretKey {
         cachedKey?.let { return it }
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        val existing = try { ks.getKey(ALIAS, null) as? SecretKey } catch (e: Exception) { null }
-        val key = existing ?: run {
+        // v1.7.32：严格区分「别名不存在」与「别名存在但读取失败」。
+        // 读取失败绝不能删别名/重建密钥，否则旧历史永久不可解。
+        val key = if (!ks.containsAlias(ALIAS)) {
             val spec = KeyGenParameterSpec.Builder(
                 ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -69,6 +76,13 @@ object CryptoHelper {
             val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
             kg.init(spec)
             kg.generateKey()
+        } else {
+            val existing = try {
+                ks.getKey(ALIAS, null) as? SecretKey
+            } catch (e: Exception) {
+                throw IllegalStateException("Keystore 密钥读取失败（未删除别名）: ${e.javaClass.simpleName}", e)
+            }
+            existing ?: throw IllegalStateException("Keystore 别名存在但密钥为空（未删除别名）")
         }
         cachedKey = key
         return key
@@ -116,21 +130,20 @@ object CryptoHelper {
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             } catch (e2: Exception) {
-                android.util.Log.w("XiaodouCrypto", "encrypt key invalidated, recreating: ${e2.javaClass.simpleName}")
-                try {
-                    KeyStore.getInstance(KEYSTORE).apply { load(null); deleteEntry(ALIAS) }
-                } catch (_: Exception) { }
+                // v1.7.32：不再删 Keystore 别名重建——读取/使用失败时删除别名会让旧历史永久不可解。
+                // 清缓存重载一次仍失败则直接降级本地兜底密钥，并在诊断中显眼告警。
                 cachedKey = null
                 try {
                     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
                 } catch (e3: Exception) {
-                    // v1.7.25：Keystore 彻底不可用（部分 ROM / 锁屏凭证异常会持续失败）。
-                    // 旧实现每次 encrypt 都抛异常，而 onNotificationPosted 对加密失败直接
-                    // return@launch —— 既不落库（历史页 0 条）也不执行任何过滤（营销短信照常弹）。
-                    // 降级到设备本地随机密钥继续加密落库，保证核心功能不断。
                     fallbackCount++
                     lastError = "Keystore 不可用：${e3.javaClass.simpleName}"
                     android.util.Log.w("XiaodouCrypto", "keystore unavailable, fallback local key: ${e3.javaClass.simpleName}")
+                    try {
+                        com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                            "加密已降级本地兜底密钥（Keystore: ${e3.javaClass.simpleName}）"
+                        )
+                    } catch (ignored: Exception) { }
                     useFallback = true
                     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateFallbackKey())
                 }
@@ -161,6 +174,54 @@ object CryptoHelper {
             String(cipher.doFinal(ct), Charsets.UTF_8)
         } catch (e: Exception) {
             "[内容已加密，当前无法解密]"
+        }
+    }
+
+    /** 设置页常驻状态：是否正使用降级密钥 */
+    val isFallbackActive: Boolean get() = fallbackCount > 0 && !fallbackMigrated
+
+    /**
+     * v1.7.32：Keystore 恢复后自动把 FB: 密文回迁到 Keystore 并删除兜底密钥。
+     * 仅当曾发生降级、且当前 Keystore 自检成功时执行；分批迁移，不阻塞启动。
+     */
+    fun migrateFallbackIfNeeded(app: XiaodouApp) {
+        if (fallbackCount == 0 || fallbackMigrated) return
+        val probe = try { encrypt("migrate-check-${System.currentTimeMillis()}") } catch (e: Exception) { return }
+        if (probe.startsWith(FB_PREFIX)) return
+        app.appScope.launch {
+            try {
+                val dao = app.database.notificationDao()
+                var offset = 0
+                val chunk = 200
+                while (true) {
+                    val batch = dao.queryFallbackEncrypted(chunk, offset)
+                    if (batch.isEmpty()) break
+                    batch.forEach { e ->
+                        val title = decrypt(e.titleEnc)
+                        val text = decrypt(e.textEnc)
+                        val big = e.bigTextEnc?.let { decrypt(it) }
+                        try {
+                            dao.update(
+                                e.copy(
+                                    titleEnc = encrypt(title),
+                                    textEnc = encrypt(text),
+                                    bigTextEnc = big?.let { encrypt(it) }
+                                )
+                            )
+                        } catch (ignored: Exception) { }
+                    }
+                    offset += batch.size
+                    if (batch.size < chunk) break
+                }
+                try {
+                    XiaodouApp.instance.applicationContext
+                        .getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+                } catch (ignored: Exception) { }
+                fallbackKeyCache = null
+                fallbackMigrated = true
+            } catch (e: Exception) {
+                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError("密文回迁: ${e.javaClass.simpleName}")
+            }
         }
     }
 

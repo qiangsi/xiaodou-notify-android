@@ -18,6 +18,7 @@ import com.xiaodou.notify.engine.ActionExecutor
 import com.xiaodou.notify.engine.FeedbackNoticeFilter
 import com.xiaodou.notify.engine.FoldedNoticeStore
 import com.xiaodou.notify.engine.MatchContext
+import com.xiaodou.notify.engine.NoticePolicy
 import com.xiaodou.notify.engine.RuleEngine
 import com.xiaodou.notify.engine.SpamScorer
 import com.xiaodou.notify.util.DiagnosticProbe
@@ -33,6 +34,7 @@ class NotificationMonitorService : NotificationListenerService() {
     companion object {
         private const val TAG = "XiaodouDiag"
 
+        @Volatile
         var instance: NotificationMonitorService? = null
             private set
 
@@ -107,24 +109,36 @@ class NotificationMonitorService : NotificationListenerService() {
          * 强制重连（诊断页/看门狗用）：requestRebind 在部分 ROM 上对「假连接」无效，
          * 通过 disable→enable 组件强制系统重新走一遍绑定流程。这是国产 ROM 上最有效的手段。
          */
-        fun forceRebind(context: Context) {
+        fun forceRebind(context: Context): Boolean {
+            val app = context.applicationContext as? XiaodouApp ?: return false
+            val prefs = app.prefs
+            val now = System.currentTimeMillis()
+            // v1.7.32：持久化限频（1 小时 1 次）+ 连续失败 3 次停止，避免看门狗周期杀进程
+            if (prefs.forceRebindFailCount >= 3) {
+                DiagnosticProbe.onRebindSkipped("连续失败 ${prefs.forceRebindFailCount} 次，已暂停自动重绑")
+                return false
+            }
+            if (now - prefs.lastForceRebindAt < 3_600_000L) return false
+            prefs.lastForceRebindAt = now
+            prefs.forceRebindFailCount += 1
             val cn = ComponentName(context.applicationContext, NotificationMonitorService::class.java)
-            try {
+            return try {
                 val pm = context.applicationContext.packageManager
+                val flags = android.content.pm.PackageManager.DONT_KILL_APP
+                // 两步都带 DONT_KILL_APP：进程在 disable→enable 之间被杀也不会永久禁用监听组件
                 pm.setComponentEnabledSetting(
-                    cn,
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    0
+                    cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, flags
                 )
                 pm.setComponentEnabledSetting(
-                    cn,
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP
+                    cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, flags
                 )
-                android.util.Log.d(TAG, "forceRebind: component toggled")
+                android.util.Log.d(TAG, "forceRebind: component toggled safely (fail=${prefs.forceRebindFailCount})")
+                true
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "forceRebind toggle failed: ${e.javaClass.simpleName}")
+                DiagnosticProbe.onRebindSkipped("toggle 异常: ${e.javaClass.simpleName}")
                 rebindIfNeeded(context)
+                false
             }
         }
 
@@ -146,79 +160,9 @@ class NotificationMonitorService : NotificationListenerService() {
             "com.truecaller", "com.sec.android.app.sms"
         )
 
-        /** 营销短信特征词：命中即判营销（v1.7.24 扩充推广/促销/折扣/套餐/续费/链接等口径） */
-        private val SMS_MARKETING_HINT = listOf(
-            "退订", "拒收", "回T退", "回N退", "回复TD", "回复退订", "回TD", "回T", "回N",
-            "点击链接", "点击查看详情", "查看详情", "戳这里", "扫码", "长按识别",
-            "免费领取", "恭喜您获得", "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠",
-            "促销", "推广", "广告", "营销", "返现", "返利", "贷款", "额度提升", "博彩",
-            "彩票", "折扣", "特惠", "钜惠", "满减", "立减", "优惠券", "代金券", "优惠码",
-            "折扣码", "礼包", "豪礼", "福利", "限时", "活动", "免费", "领取", "赠送",
-            "套餐", "续费", "充值", "积分", "试用", "尊享", "专享", "低至", "最低",
-            "仅剩", "订购", "立即购买", "马上抢", "官网", "公众号", "签到", "抽奖",
-            "分期", "免息", "借款", "开户", "保险", "理财",
-            // v1.7.26：云服务/企业服务推广口径（七牛云云存储等）——企业群发促销、续费、升级、试用
-            "云存储", "对象存储", "云服务器", "云主机", "CDN", "域名", "存储包", "资源包",
-            "流量包", "续订", "到期", "欠费", "免费试用", "试用版", "升级", "开通",
-            "注册", "邀请码", "兑换", "账单", "商务", "商户", "商家", "产品", "服务通知"
-        )
-
-        /**
-         * v1.7.26 / v1.7.30：账号授权 / 登录确认 / 安全验证类重要通知。
-         * GitHub、GitLab、Google 服务授权、新设备登录确认一旦被收纳模式折叠，
-         * 用户会直接错过账号安全操作，必须穿透收纳模式、睡眠静默、营销短信收纳、规则与 AI，
-         * 正常响铃提醒。
-         */
-        private val AUTH_HINT = listOf(
-            "授权登录", "账号授权", "账户授权", "设备授权", "授权确认", "确认授权",
-            "授权访问", "允许此设备", "登录确认", "确认登录", "登录验证", "登录申请",
-            "异地登录", "新设备登录", "账号安全", "账户安全", "安全验证", "二次验证",
-            "两步验证", "身份验证", "授权码", "登录码", "passkey", "authorize",
-            "authorization", "sign in", "log in", "login approval", "2fa", "two-factor",
-            // v1.7.30：Google 服务授权 / 账号安全（中英常见措辞）
-            "服务授权", "应用授权", "google 授权", "google授权", "授权 google",
-            "google 账号", "google账号", "google 安全", "google account",
-            "sign in with google", "access your google", "allow access",
-            "verify it's you", "grant permission", "permission requested",
-            "accounts.google.com"
-        )
-        private val AUTH_PACKAGES = setOf(
-            "com.github.android", "com.gitlab.android",
-            // v1.7.30：Google 服务授权常见来源
-            "com.google.android.gms", "com.google.android.gm", "com.android.vending",
-            "com.google.android.apps.authenticator2", "com.google.android.apps.restore"
-        )
-        private val AUTH_WORD = listOf(
-            "授权", "登录", "验证", "安全", "允许", "确认",
-            "authorize", "authorization", "sign in", "permission", "access",
-            "security", "verify", "device", "code"
-        )
-
-        /** 强营销词：验证码短信里出现这些词才允许被判营销，避免误杀 106 通道验证码 */
-        private val SMS_STRONG_MARKETING_HINT = listOf(
-            "退订", "拒收", "回复TD", "回复退订", "点击链接", "免费领取", "恭喜您获得",
-            "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠", "促销", "推广", "广告",
-            "营销", "返现", "返利", "贷款", "博彩", "彩票", "折扣", "特惠", "钜惠",
-            "满减", "立减", "优惠券", "代金券", "礼包", "豪礼", "免费", "套餐", "续费",
-            "充值", "试用", "专享", "低至", "订购", "立即购买", "马上抢", "抽奖",
-            // v1.7.26：企业云服务推广（七牛云云存储等）
-            "云存储", "对象存储", "云服务器", "云主机", "CDN", "存储包", "资源包",
-            "流量包", "续订", "免费试用", "优惠券", "代金券", "域名", "礼包"
-        )
-
-        /** v1.7.26 / v1.7.30：重要账号/授权通知判定（只做关键词匹配，不依赖任何模型训练） */
-        fun isAuthNotice(pkg: String, title: String, text: String): Boolean {
-            val all = "$title $text"
-            if (AUTH_HINT.any { all.contains(it, ignoreCase = true) }) return true
-            if (pkg in AUTH_PACKAGES && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-            // Google 服务授权兜底识别：任意 Google 系包名 + 授权词，
-            // 或任意来源文本同时出现「google」与授权/登录/安全词（如 Google 授权邮件/网页通知）。
-            val googlePkg = pkg.startsWith("com.google.") || pkg == "com.android.vending"
-            if (googlePkg && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-            if (all.contains("google", ignoreCase = true) &&
-                AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-            return false
-        }
+        /** v1.7.32：授权判定统一走全局豁免表 NoticePolicy（纯 Kotlin、可单测） */
+        fun isAuthNotice(pkg: String, title: String, text: String): Boolean =
+            com.xiaodou.notify.engine.NoticePolicy.isAuthNotice(pkg, title, text)
 
         /** 判断是否为短信类通知：默认短信应用包名优先，白名单 + 包名特征兜底 */
         fun isSmsPackage(ctx: Context, pkg: String): Boolean {
@@ -241,35 +185,7 @@ class NotificationMonitorService : NotificationListenerService() {
             val extras = try { sbn?.notification?.extras } catch (e: Exception) { null }
             val sub = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
             val info = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty()
-            val all = "$sender $body $sub $info"
-            // v1.7.30：授权/账号安全类短信优先豁免，避免「accounts.google.com 授权链接」被当作含网址营销短信收纳
-            if (isAuthNotice("", all, "")) return null
-            val combinedForCode = "$sender $body"
-            val isCode = CODE_HINT.any { combinedForCode.contains(it, ignoreCase = true) } &&
-                CODE_PATTERN.containsMatchIn(combinedForCode)
-            if (isCode && !SMS_STRONG_MARKETING_HINT.any { all.contains(it, ignoreCase = true) }) {
-                return null
-            }
-            // 号码可能在 title / subText / infoText 任一处，逐一提取
-            val whoList = listOf(sender, sub, info).map {
-                it.trim().replace(Regex("[\\s\\-()（）【】\\[\\]]"), "").removePrefix("+86")
-            }
-            // 106/95 企业短信通道，或 8~20 位企业长号（排除 11 位个人手机号 1[3-9]xxxxxxxxx）
-            for (who in whoList) {
-                if (Regex("^(106|95)\\d{4,}$").matches(who)) return "企业号段106/95"
-                if (who.length in 8..20 && who.all { it.isDigit() } &&
-                    !Regex("^1[3-9]\\d{9}$").matches(who)) return "企业长号"
-            }
-            if (Regex("https?://|t\\.cn/|dwz\\.cn/|url\\.cn/|[a-z0-9]{2,6}\\.cn/", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(all)) return "含网址/短链"
-            val strong = SMS_STRONG_MARKETING_HINT.firstOrNull { all.contains(it, ignoreCase = true) }
-            if (strong != null) return "强营销词"
-            // 企业签名 + 推广/服务口径：普通个人短信没有「【公司名】」签名，避免误伤
-            if (Regex("【[^】]{2,24}】").containsMatchIn(all)) {
-                val weak = SMS_MARKETING_HINT.firstOrNull { all.contains(it, ignoreCase = true) }
-                if (weak != null) return "企业签名+推广口径"
-            }
-            return null
+            return com.xiaodou.notify.engine.SmsMarketingPolicy.reason(sender, body, sub, info)
         }
 
         fun isMarketingSms(sbn: StatusBarNotification?, sender: String, body: String): Boolean =
@@ -282,12 +198,17 @@ class NotificationMonitorService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
+        connected = false
         instance = this
         // v1.7.12：不再有全局静音状态需要恢复（本 App 从不改系统铃声）
     }
 
     override fun onDestroy() {
-        instance = null
+        // v1.7.32：旧实例销毁不得清掉新实例或残留 connected=true
+        if (instance === this) {
+            instance = null
+            connected = false
+        }
         (applicationContext as? XiaodouApp)?.prefs?.listenerDisconnectedAt = System.currentTimeMillis()
         super.onDestroy()
     }
@@ -299,6 +220,7 @@ class NotificationMonitorService : NotificationListenerService() {
         DiagnosticProbe.onListenerConnected(applicationContext)
         val app = applicationContext as? XiaodouApp
         if (app != null) {
+            app.prefs.forceRebindFailCount = 0
             val disc = app.prefs.listenerDisconnectedAt
             // 断开超过 1 分钟视为可能漏记（FR-P4 漏记透明提示）
             if (disc > 0 && System.currentTimeMillis() - disc > 60_000L) {
@@ -307,6 +229,19 @@ class NotificationMonitorService : NotificationListenerService() {
             app.prefs.listenerDisconnectedAt = 0L
             app.prefs.listenerConnectedAt = System.currentTimeMillis()
             if (app.prefs.firstRunAt == 0L) app.prefs.firstRunAt = System.currentTimeMillis()
+            // v1.7.32：连接后补扫 activeNotifications，补录断连期漏记的通知（按 sysKey 去重）
+            app.appScope.launch {
+                val active = try { activeNotifications } catch (e: Exception) { null } ?: return@launch
+                val dao = app.database.notificationDao()
+                active.filter { it.packageName != applicationContext.packageName }
+                    .take(60)
+                    .forEach { sbn ->
+                        val exists = try {
+                            dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).isNotEmpty()
+                        } catch (e: Exception) { false }
+                        if (!exists) onNotificationPosted(sbn)
+                    }
+            }
         }
         KeepAliveService.start(applicationContext)
     }
@@ -361,10 +296,8 @@ class NotificationMonitorService : NotificationListenerService() {
 
         val category = categorize(sbn, finalTitle, finalText)
 
-        // v1.7.28：拦截前同步保存原通知的 contentIntent（PendingIntent），
-        // 保证任何 dismiss 发生前已落内存，供「恢复通知」原样绑定、点击直达原目标。
-        com.xiaodou.notify.util.RestoredIntentStore.save(sbn)
-
+        // v1.7.32：只在真正要消除通知时保存原 contentIntent（见 dismissVerified），
+        // 避免为每条放行通知都缓存他 App 的 PendingIntent 令牌。
         app.appScope.launch {
             // 排除第二档：记录但不过滤，直接落库后返回
             val excludedNoFilter = app.prefs.isExcluded(pkg) && !app.prefs.excludeNoRecord
@@ -407,23 +340,33 @@ class NotificationMonitorService : NotificationListenerService() {
             // FR-H1 滚动清理：最旧优先（v1.7.20 起降频到 5 分钟一次，函数内部自行 countAll）
             try { performRollingCleanup(app) } catch (e: Exception) { }
 
-            // v1.7.31 用户白名单（硬放行）：用户在详情页点「标为正常」即把该应用加入白名单。
-            // 放在所有过滤（营销短信/睡眠静默/收纳模式/智能静音/规则/AI）之前，
-            // 只加密落库，绝不对该应用的任何通知做任何拦截或消除。
+            // v1.7.32 全局优先级表（P0-1 / P0-3 / P0-4 重构）：
+            //   用户白名单 → 全局暂停 → VIP 守护 → 排除档位 → 系统反馈
+            //   → KEEP 规则（可否决一切消除） → 全局保护类别（code/auth/call/media/ongoing）
+            //   → 营销短信 → 学习放行 → 普通短信 → 睡眠静默 → 收纳模式
+            //   → 智能静音 → 规则(DISMISS/MUTE 等) → AI → 验证码复制
+            // 所有消除段统一走 dismissSbn 实查，失败写「消除失败」且不改判为已收纳。
+
+            // 消除并校验统一走成员方法 dismissVerified（Kotlin 不允许在 suspend lambda 内
+            // 声明局部 suspend 函数，故提取为类方法）：只有系统通知确实消失才写「已收纳」，
+            // 否则写「消除失败」并留痕，绝不假成功。
+
+            // 1) 用户白名单（硬放行）：详情页点「标为正常」写入，只加密落库，不过滤
             if (app.prefs.isWhitelisted(pkg)) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "用户白名单（不过滤）"))
+                maybeCodeCopy(app, category, finalTitle, finalText, saved)
                 return@launch
             }
 
-            // v1.6.0 重要通知守护（Pro）：命中守护词的通知强制保留，
-            // 跳过规则匹配、AI 打分、智能静音等一切可能误杀的环节。
-            // 这是拦截类 App 最大的焦虑点（怕漏重要通知），放在所有过滤之前优先级最高。
+            // 2) 全局暂停过滤：真正「只记录不过滤」（睡眠场景改用独立 sleepSilence 标志）
+            if (app.prefs.filterPaused) return@launch
+
+            // 3) 重要通知守护（Pro）：命中守护词强制保留，优先级高于一切规则
             if (ProHelper.isActive(app.prefs) && app.prefs.vipGuardEnabled) {
                 val words = app.prefs.vipWords()
                 if (words.isNotEmpty()) {
                     val haystack = "$appName $finalTitle $finalText"
                     if (words.any { haystack.contains(it, ignoreCase = true) }) {
-                        // 用户显式守护的反馈通知按普通通知展示，不再受「默认隐藏」约束
                         val guarded = saved.copy(
                             result = Result.KEPT,
                             filterReason = applicationContext.getString(R.string.vip_reason),
@@ -437,16 +380,35 @@ class NotificationMonitorService : NotificationListenerService() {
 
             if (excludedNoFilter) return@launch // 排除档位2：记录不过滤
 
-            // v1.7.24 营销短信优先收纳：放在学习放行之前。
-            // 之前为了让「普通短信不折叠」而把短信 App 标为「正常」，学习放行会放行该 App
-            // 的全部通知，导致七牛云这类推广/促销短信一并漏拦。这里先只判营销短信，命中即
-            // 静默消除进收纳盒；非营销短信不处理，继续往下走学习放行/短信 KEPT 放行。
+            // 4) 系统操作反馈：不参与规则/AI/静音，也不占收纳盒名额
+            if (category == FeedbackNoticeFilter.CATEGORY) {
+                dao.update(saved.copy(filterReason = applicationContext.getString(R.string.feedback_reason)))
+                return@launch
+            }
+
+            val rules = app.database.ruleDao().enabledRules()
+
+            // 5) KEEP 规则前置：用户显式「保留」规则排在所有消除段之前，可否决营销/睡眠/收纳/AI
+            val keepRule = rules.firstOrNull { it.action == Actions.KEEP && RuleEngine.matches(it, ctx) != null }
+            if (keepRule != null) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "命中规则「${keepRule.name}」（保留）"))
+                maybeCodeCopy(app, category, finalTitle, finalText, saved)
+                return@launch
+            }
+
+            // 6) 全局保护类别：验证码/账号授权/来电/媒体/常驻永不进入任何消除段
+            if (NoticePolicy.isProtected(category)) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "重要类别保护（${category}）"))
+                maybeCodeCopy(app, category, finalTitle, finalText, saved)
+                return@launch
+            }
+
+            // 7) 营销短信：仅在暂停/KEEP/保护类别之后执行，且必须实查消除成功
             val smsPkg = isSmsPackage(applicationContext, pkg)
             val smsReason = if (smsPkg) smsMarketingReason(sbn, finalTitle, finalText) else null
             if (smsPkg && smsReason != null) {
-                dismissSbn(sbn)
-                foldAndRefresh(appName, finalTitle, "营销短信")
-                dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（已收纳）"))
+                if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "营销短信")) return@launch
+                dao.update(saved.copy(result = Result.RULE, filterReason = "营销短信（$smsReason，已收纳）"))
                 DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=$smsReason -> 营销收纳")
                 return@launch
             }
@@ -454,84 +416,48 @@ class NotificationMonitorService : NotificationListenerService() {
                 DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=普通短信 -> 正常提醒")
             }
 
-            // v1.7.19 学习放行：用户在详情页把某个 App 标注为「正常通知」后，
-            // 该 App 的后续通知直接放行，不再被收纳模式/睡眠静默/规则/AI 拦截。
-            // 之前标注只写入 ai_feedback 供 AI 打分消费（且需充电重建模型才生效），
-            // 而收纳模式在 AI 判定之前就 return，导致「标了正常，微信仍被折叠」。
-            // 这里即时查表，写标注即刻生效；骚扰标注反超时自动撤销放行。
+            // 8) 学习放行 / 普通短信放行
             val normalHits = app.database.aiFeedbackDao().countByPackage(pkg, 0)
             val spamHits = app.database.aiFeedbackDao().countByPackage(pkg, 1)
             if (normalHits > 0 && normalHits >= spamHits) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
                 return@launch
             }
-
-            // v1.7.22 普通短信放行：普通短信正常提醒（不折叠），必须穿透收纳模式/睡眠静默/规则/AI。
-            // 营销短信已在上方提前收纳，能走到这里的短信均为非营销。
-            if (smsPkg && category !in setOf("code", "auth", "call")) {
+            if (smsPkg) {
                 dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
                 return@launch
             }
 
-            // v1.7.26 重要账号/授权通知放行：GitHub 授权、登录确认、安全验证等必须提醒，
-            // 放在睡眠静默与收纳模式之前，确保任何模式下都不会被折叠。
-            if (category == "auth") {
-                dao.update(saved.copy(result = Result.KEPT, filterReason = "重要账号/授权通知（放行）"))
-                return@launch
-            }
-
-            // v1.7.12 睡眠场景静默：只把这条通知从通知栏静默消除，不改系统铃声。
-            // 必须放在 filterPaused 之前（睡眠场景同时开着暂停过滤）；VIP 守护词已在上方穿透。
-            // 验证码/账号授权/来电/媒体/常驻一律豁免，永不静默。
-            if (app.prefs.sleepSilence && category !in setOf("code", "auth", "call", "media", "ongoing")) {
-                dismissSbn(sbn)
-                foldAndRefresh(appName, finalTitle, "睡眠静默")
+            // 9) 睡眠场景静默（独立标志 sleepSilence，与 filterPaused 解耦）
+            if (app.prefs.sleepSilence) {
+                if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "睡眠静默")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "睡眠静默（已收纳）"))
                 return@launch
             }
 
-            // v1.7.3 系统操作反馈：照常加密落库，但不参与规则/AI/静音判定，
-            // 避免截图这类提示消耗静音窗口或触发误拦截。默认在历史/统计中隐藏，开关打开才显示。
-            if (category == FeedbackNoticeFilter.CATEGORY) {
-                dao.update(saved.copy(filterReason = applicationContext.getString(R.string.feedback_reason)))
-                return@launch
-            }
-
-            // FR-E4 全局暂停过滤：仅记录，不执行任何规则/AI/静音
-            if (app.prefs.filterPaused) return@launch
-
-            // v1.7.18 收纳模式（FilterBox 式白名单）：
-            // 开启后，除豁免类（验证码/账号授权/来电/媒体/常驻）外，所有普通通知默认静默消除并折叠进
-            // 「保护中」汇总，通知栏保持干净。VIP 守护词 / 排除 App / 账号授权已在上方提前放行。
-            // 放在规则/AI 之前——收纳模式下无需再逐条判定营销/骚扰，结果都是收进盒子。
-            // 关闭则回到原黑名单逻辑（继续往下走规则/AI/智能静音）。
-            if (app.prefs.inboxMode && category !in setOf("code", "auth", "call", "media", "ongoing")) {
-                dismissSbn(sbn)
-                foldAndRefresh(appName, finalTitle, "收纳模式")
+            // 10) 收纳模式：普通通知默认折叠进「保护中」
+            if (app.prefs.inboxMode) {
+                if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "收纳模式")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "已收纳（收纳模式）"))
                 return@launch
             }
 
-            // 2) 智能静音（FR-E2）：高频通知只静默消除「当前这一条」，绝不动系统铃声。
-            // 历史照常加密落库（上面已完成），只把这条从通知栏移除，其它通知与铃声不受影响。
+            // 11) 智能静音（FR-E2）
             if (ActionExecutor.shouldSmartMute(applicationContext, pkg, category, app.prefs)) {
-                try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                foldAndRefresh(appName, finalTitle, "智能静音")
+                if (!dismissVerified(dao, sbn, saved, appName, finalTitle, "智能静音")) return@launch
                 dao.update(saved.copy(result = Result.RULE, filterReason = "智能静音（已收纳）"))
                 return@launch
             }
 
-            // 3) 规则匹配（FR-R1）
-            val rules = app.database.ruleDao().enabledRules()
+            // 12) 规则匹配（FR-R1）：消除类动作统一走 NoticePolicy.mayDismiss
             val match = RuleEngine.firstMatch(rules, ctx)
-            if (match != null) {
+            if (match != null && NoticePolicy.mayDismiss(category, match.rule.action)) {
                 val outcome = ActionExecutor.execute(
                     applicationContext, saved, match.rule.action, match.rule.actionParam,
                     finalText, finalTitle
                 )
                 if (outcome.applied && outcome.result == Result.RULE) {
                     dao.update(saved.copy(result = outcome.result, filterReason = outcome.reason))
-                    // 5 秒撤销按钮（FR-E1）：消除且开启时
                     if (app.prefs.undoEnabled && match.rule.action == Actions.DISMISS) {
                         NotificationBridge.showUndo(applicationContext, id, finalTitle)
                     }
@@ -539,43 +465,62 @@ class NotificationMonitorService : NotificationListenerService() {
                     saved = saved.copy(filterReason = match.reason + "；" + outcome.reason)
                     dao.update(saved)
                 }
-                // 验证码复制（FR-E3）：即使命中规则也尝试附加复制入口
                 maybeCodeCopy(app, category, finalTitle, finalText, saved)
                 return@launch
             }
 
-            // 4) AI 打分（FR-A1/A3）
+            // 13) AI 打分（FR-A1/A3）：保护类别已在上方提前返回
             if (app.prefs.aiEnabled) {
                 val feedback = app.database.aiFeedbackDao().recent(500)
                 val model = SpamScorer.buildModel(feedback) { CryptoHelper.decrypt(it) }
                 val score = SpamScorer.score(finalTitle, finalText, pkg, model)
-                if (score >= app.prefs.aiThreshold) {
-                    try { cancelNotification(sbn.key) } catch (e: Exception) { }
-                    foldAndRefresh(appName, finalTitle, "AI 骚扰 $score%")
+                if (score >= app.prefs.aiThreshold && dismissVerified(dao, sbn, saved, appName, finalTitle, "AI 骚扰 $score%")) {
                     dao.update(saved.copy(result = Result.AI, score = score, filterReason = "AI 判定骚扰 $score%（已收纳）"))
                 } else {
                     dao.update(saved.copy(score = score))
                 }
             }
 
-            // 5) 验证码复制（FR-E3）
+            // 14) 验证码复制（FR-E3） / 15) AI 闲置学习
             maybeCodeCopy(app, category, finalTitle, finalText, saved)
-
-            // 6) AI 闲置/充电学习（FR-A3）：低频触发，避免前台卡顿
             maybeLearn(app)
         }
     }
 
 
     /**
-     * v1.7.26：双路消除通知。
-     * 三星/Android 17 上会话/分组短信通知用 key 单独取消有时无效，
-     * 补一次 (packageName, tag, id) 精确取消，确保推广短信真从通知栏消失。
+     * v1.7.32：消除并实查校验（P0-3）。所有消除段统一入口：
+     * 消除前才保存原 contentIntent（避免为放行通知缓存他 App 令牌），
+     * 双路取消后由 [NotificationBridge.cancelSbn] 用 activeNotifications 复核；
+     * 系统未真正移除时写「消除失败」+ 诊断留痕，返回 false，调用方不得改判为已收纳。
      */
-    private fun dismissSbn(sbn: StatusBarNotification) {
-        try { cancelNotification(sbn.key) } catch (e: Exception) { }
-        try { cancelNotification(sbn.packageName, sbn.tag, sbn.id) } catch (e: Exception) { }
+    private suspend fun dismissVerified(
+        dao: com.xiaodou.notify.data.NotificationDao,
+        sbn: StatusBarNotification,
+        saved: NotificationEntity,
+        appName: String,
+        finalTitle: String,
+        reason: String
+    ): Boolean {
+        com.xiaodou.notify.util.RestoredIntentStore.save(sbn)
+        val removed = dismissSbn(sbn)
+        if (!removed) {
+            DiagnosticProbe.onDismissFail(reason)
+            dao.update(saved.copy(filterReason = "消除失败（$reason，通知仍保留）"))
+            return false
+        }
+        foldAndRefresh(appName, finalTitle, reason)
+        return true
     }
+
+    /**
+     * v1.7.32：双路消除 + activeNotifications 实查。
+     * 三星/Android 17 上会话/分组短信通知用 key 单独取消有时无效，
+     * 补一次 (packageName, tag, id) 精确取消，并实查确认通知确实消失。
+     * 返回 false 表示系统未移除，调用方不得写「已收纳」。
+     */
+    private fun dismissSbn(sbn: StatusBarNotification): Boolean =
+        NotificationBridge.cancelSbn(sbn.key, sbn.packageName, sbn.id, sbn.tag)
 
     /**
      * v1.7.17：把被静默消除的不重要通知收进「保护中」汇总通知。

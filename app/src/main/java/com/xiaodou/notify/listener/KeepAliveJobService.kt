@@ -40,6 +40,8 @@ class KeepAliveJobService : JobService() {
         fun schedule(context: Context) {
             try {
                 val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+                // v1.7.32：已排期则不重复 schedule，避免每次 startForeground 重置 15 分钟计时
+                if (scheduler.allPendingJobs.any { it.id == JOB_ID }) return
                 val job = JobInfo.Builder(JOB_ID, ComponentName(context, KeepAliveJobService::class.java))
                     .setPeriodic(INTERVAL_MS)
                     .setPersisted(true)

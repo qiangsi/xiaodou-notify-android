@@ -14,6 +14,7 @@ import com.xiaodou.notify.util.AppLockGuard
 import com.xiaodou.notify.util.Prefs
 import com.xiaodou.notify.util.PerfTracer
 import com.xiaodou.notify.util.ThemeHelper
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +24,16 @@ import kotlinx.coroutines.withContext
 class XiaodouApp : Application() {
 
     /** 应用级作用域，用于后台保存通知等无需绑定 UI 生命周期的任务 */
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            // v1.7.32：未捕获异常落诊断，绝不默默崩进程
+            try {
+                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                    "${t.javaClass.simpleName}: ${t.message ?: ""}"
+                )
+            } catch (ignored: Exception) { }
+        }
+    )
 
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
     val prefs: Prefs by lazy { Prefs(this) }
@@ -70,6 +80,13 @@ class XiaodouApp : Application() {
 
         // 首次安装种入开箱即用的默认规则：不这样做的话，新用户装上看不到任何拦截效果
         seedDefaultRulesIfNeeded()
+
+        // v1.7.32：Keystore 恢复后自动回迁降级密文并清除兜底密钥
+        appScope.launch {
+            try {
+                com.xiaodou.notify.data.CryptoHelper.migrateFallbackIfNeeded(this@XiaodouApp)
+            } catch (e: Exception) { }
+        }
 
     }
 

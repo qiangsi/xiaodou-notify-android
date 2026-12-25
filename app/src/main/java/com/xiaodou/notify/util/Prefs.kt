@@ -427,6 +427,24 @@ class Prefs(context: Context) {
             PerfTracer.enabled = value
         }
 
+    /** v1.7.32：强制重绑限频（1 小时 1 次，避免周期杀进程） */
+    var lastForceRebindAt: Long
+        get() = sp.getLong(KEY_LAST_FORCE_REBIND, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_FORCE_REBIND, value).apply()
+
+    var forceRebindFailCount: Int
+        get() = sp.getInt(KEY_FORCE_REBIND_FAILS, 0)
+        set(value) = sp.edit().putInt(KEY_FORCE_REBIND_FAILS, value).apply()
+
+    /** v1.7.32：应用锁失败限流（持久化，防重启绕过） */
+    var pinFailCount: Int
+        get() = sp.getInt(KEY_PIN_FAIL_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_PIN_FAIL_COUNT, value).apply()
+
+    var pinLockedUntil: Long
+        get() = sp.getLong(KEY_PIN_LOCKED_UNTIL, 0L)
+        set(value) = sp.edit().putLong(KEY_PIN_LOCKED_UNTIL, value).apply()
+
     companion object {
         private const val KEY_AI_ENABLED = "ai_enabled"
         private const val KEY_DEFAULT_RULES_SEEDED = "default_rules_seeded"
@@ -438,6 +456,10 @@ class Prefs(context: Context) {
         private const val KEY_GUIDE_SHOWN = "guide_shown"
         private const val KEY_EXCLUDED = "excluded_apps"
         private const val KEY_USER_WHITELIST = "user_whitelist_packages"
+        private const val KEY_LAST_FORCE_REBIND = "last_force_rebind_at"
+        private const val KEY_FORCE_REBIND_FAILS = "force_rebind_fails"
+        private const val KEY_PIN_FAIL_COUNT = "pin_fail_count"
+        private const val KEY_PIN_LOCKED_UNTIL = "pin_locked_until"
         private const val KEY_EXCLUDE_MODE = "exclude_no_record"
         private const val KEY_RETAIN_DAYS = "retain_days"
         private const val KEY_MAX_RECORDS = "max_records"

@@ -14,6 +14,63 @@ interface NotificationDao {
     @Query("SELECT * FROM notifications ORDER BY timestamp DESC")
     fun observeAll(): Flow<List<NotificationEntity>>
 
+    /** v1.7.32：只观察最新 limit 条，避免 25068 条全表 Flow 反复重发进内存 */
+    @Query("SELECT * FROM notifications ORDER BY timestamp DESC LIMIT :limit")
+    fun observePaged(limit: Int): Flow<List<NotificationEntity>>
+
+    /**
+     * v1.7.32：筛选与计数下推 SQL，只把当前窗口的实体读入内存。
+     * :result=KEPT/FILTERED 或 null（全部）；:onlyLearned=1 只看已标注；
+     * :from/:to 为左闭右开时间窗（0 表示不限）。
+     */
+    @Query("""
+        SELECT * FROM notifications WHERE
+          (:showFeedback = 1 OR COALESCE(category, '') != 'feedback')
+          AND (:result IS NULL OR result = :result)
+          AND (:excludeKept = 0 OR result != 'kept')
+          AND (:category IS NULL OR category = :category)
+          AND (:onlyLearned = 0 OR marked IS NOT NULL)
+          AND (:from = 0 OR timestamp >= :from)
+          AND (:to = 0 OR timestamp < :to)
+        ORDER BY timestamp DESC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun queryFiltered(
+        showFeedback: Boolean, result: String?, excludeKept: Boolean, category: String?,
+        onlyLearned: Boolean, from: Long, to: Long, limit: Int, offset: Int
+    ): List<NotificationEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM notifications WHERE
+          (:showFeedback = 1 OR COALESCE(category, '') != 'feedback')
+          AND (:result IS NULL OR result = :result)
+          AND (:excludeKept = 0 OR result != 'kept')
+          AND (:category IS NULL OR category = :category)
+          AND (:onlyLearned = 0 OR marked IS NOT NULL)
+          AND (:from = 0 OR timestamp >= :from)
+          AND (:to = 0 OR timestamp < :to)
+    """)
+    suspend fun countFiltered(
+        showFeedback: Boolean, result: String?, excludeKept: Boolean, category: String?,
+        onlyLearned: Boolean, from: Long, to: Long
+    ): Int
+
+    /** 概览计数单条 SQL 聚合，替代遍历全表内存统计 */
+    @Query("""
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN result = 'kept' THEN 1 ELSE 0 END), 0) AS kept,
+               COALESCE(SUM(CASE WHEN marked IS NOT NULL THEN 1 ELSE 0 END), 0) AS learned
+        FROM notifications
+        WHERE (:showFeedback = 1 OR COALESCE(category, '') != 'feedback')
+    """)
+    suspend fun summaryVisible(showFeedback: Boolean): VisibleSummary
+
+    @Query("SELECT * FROM notifications WHERE id IN (:ids) ORDER BY timestamp DESC")
+    suspend fun byIds(ids: List<Long>): List<NotificationEntity>
+
+    /** v1.7.32：Keystore 恢复后分批回迁降级密文（FB: 前缀） */
+    @Query("SELECT * FROM notifications WHERE titleEnc LIKE 'FB:%' OR textEnc LIKE 'FB:%' OR bigTextEnc LIKE 'FB:%' ORDER BY id ASC LIMIT :limit OFFSET :offset")
+    suspend fun queryFallbackEncrypted(limit: Int, offset: Int): List<NotificationEntity>
+
     @Query("SELECT * FROM notifications WHERE id = :id")
     suspend fun getById(id: Long): NotificationEntity?
 
@@ -117,9 +174,9 @@ interface NotificationDao {
     @Query("SELECT COUNT(*) FROM notifications WHERE category = 'code'")
     suspend fun codeVaultCount(): Int
 
-    /** 按时间范围+App 筛选导出（FR-H6） */
-    @Query("SELECT * FROM notifications WHERE timestamp >= :from AND timestamp <= :to AND (:pkg = '' OR packageName = :pkg) ORDER BY timestamp DESC")
-    suspend fun queryForExport(from: Long, to: Long, pkg: String): List<NotificationEntity>
+    /** 按时间范围+App 筛选导出（FR-H6）：分批流式读取，避免整表进内存 OOM */
+    @Query("SELECT * FROM notifications WHERE timestamp >= :from AND timestamp <= :to AND (:pkg = '' OR packageName = :pkg) ORDER BY timestamp DESC LIMIT :limit OFFSET :offset")
+    suspend fun queryForExport(from: Long, to: Long, pkg: String, limit: Int, offset: Int): List<NotificationEntity>
 
     /** 按日聚合统计（FR-S2）：返回每天总数与过滤数 */
     @Query("SELECT timestamp, result FROM notifications WHERE timestamp >= :since ORDER BY timestamp ASC")
@@ -151,6 +208,7 @@ data class ResultCount(val result: String, val cnt: Int)
 
 data class PackageCount(val packageName: String, val cnt: Int)
 data class DailyRaw(val timestamp: Long, val result: String)
+data class VisibleSummary(val total: Int, val kept: Int, val learned: Int)
 
 @Dao
 interface RuleDao {

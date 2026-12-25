@@ -130,15 +130,28 @@ object AppLockHelper {
         dialog.setOnShowListener {
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 when {
+                    AppLockRateLimiter.isLocked(prefs) -> {
+                        input.error = activity.getString(
+                            R.string.app_lock_rate_limited,
+                            (AppLockRateLimiter.remainingMs(prefs) + 999) / 1000
+                        )
+                    }
                     input.text.toString().trim().isEmpty() ->
                         input.error = activity.getString(R.string.app_lock_pin_empty)
                     PinHelper.verify(prefs, input.text.toString().trim()) -> {
+                        AppLockRateLimiter.onSuccess(prefs)
                         settled = true
                         dialog.dismiss()
                         onSuccess()
                     }
                     else -> {
-                        input.error = activity.getString(R.string.app_lock_pin_wrong)
+                        AppLockRateLimiter.onFail(prefs)
+                        input.error = if (AppLockRateLimiter.isLocked(prefs)) {
+                            activity.getString(
+                                R.string.app_lock_rate_limited,
+                                (AppLockRateLimiter.remainingMs(prefs) + 999) / 1000
+                            )
+                        } else activity.getString(R.string.app_lock_pin_wrong)
                         input.text?.clear()
                     }
                 }
@@ -198,14 +211,30 @@ object AppLockHelper {
                 setOnShowListener {
                     getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         val text = answer.text.toString()
-                        if (text.trim().isEmpty()) {
-                            answer.error = activity.getString(R.string.recovery_answer_empty)
-                        } else if (LockRecovery.verify(prefs, text)) {
-                            dismiss()
-                            showSetPinThen(activity, prefs, onSuccess, onFail)
-                        } else {
-                            answer.error = activity.getString(R.string.recovery_answer_wrong)
-                            answer.text?.clear()
+                        when {
+                            AppLockRateLimiter.isLocked(prefs) -> {
+                                answer.error = activity.getString(
+                                    R.string.app_lock_rate_limited,
+                                    (AppLockRateLimiter.remainingMs(prefs) + 999) / 1000
+                                )
+                            }
+                            text.trim().isEmpty() ->
+                                answer.error = activity.getString(R.string.recovery_answer_empty)
+                            LockRecovery.verify(prefs, text) -> {
+                                AppLockRateLimiter.onSuccess(prefs)
+                                dismiss()
+                                showSetPinThen(activity, prefs, onSuccess, onFail)
+                            }
+                            else -> {
+                                AppLockRateLimiter.onFail(prefs)
+                                answer.error = if (AppLockRateLimiter.isLocked(prefs)) {
+                                    activity.getString(
+                                        R.string.app_lock_rate_limited,
+                                        (AppLockRateLimiter.remainingMs(prefs) + 999) / 1000
+                                    )
+                                } else activity.getString(R.string.recovery_answer_wrong)
+                                answer.text?.clear()
+                            }
                         }
                     }
                 }
@@ -284,8 +313,13 @@ object AppLockHelper {
 
     private fun pinField(activity: Context, hintRes: Int, numeric: Boolean = true): EditText =
         EditText(activity).apply {
-            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
-            if (numeric) transformationMethod = PasswordTransformationMethod.getInstance()
+            // v1.7.32：PIN 与安全答案一律遮罩，防止肩窥
+            inputType = if (numeric) {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            transformationMethod = PasswordTransformationMethod.getInstance()
             hint = activity.getString(hintRes)
             setSingleLine(true)
             val pad = (16 * activity.resources.displayMetrics.density).toInt()

@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- 通知含隐私，禁止备份 -->
+    <!-- v1.7.32：通知、密钥、令牌、白名单一律禁止备份（全排除，含 WAL/SHM 与兜底密钥） -->
     <exclude domain="database" path="xiaodou.db" />
+    <exclude domain="database" path="xiaodou.db-wal" />
+    <exclude domain="database" path="xiaodou.db-shm" />
+    <exclude domain="database" path="xiaodou.db-journal" />
+    <exclude domain="database" path="*" />
     <exclude domain="sharedpref" path="xiaodou_prefs.xml" />
+    <exclude domain="sharedpref" path="xiaodou_crypto_fb.xml" />
+    <exclude domain="sharedpref" path="restored_intent_store.xml" />
+    <exclude domain="sharedpref" path="*" />
+    <exclude domain="file" path="*" />
 </full-backup-content>

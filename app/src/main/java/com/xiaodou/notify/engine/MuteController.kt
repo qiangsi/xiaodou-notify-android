@@ -25,8 +25,8 @@ object MuteController {
     /** 触发窗口清理阈值：1 小时无活动的包直接丢弃 */
     private const val IDLE_PURGE_MS = 3_600_000L
 
-    /** 永不参与静音判定的通知类别：验证码 / 来电 / 媒体 / 常驻 */
-    private val EXEMPT_CATEGORIES = setOf("code", "call", "media", "ongoing")
+    /** 永不参与静音判定的通知类别（全局豁免表：含账号授权 auth） */
+    private val EXEMPT_CATEGORIES = NoticePolicy.PROTECTED
 
     private val lock = Any()
 

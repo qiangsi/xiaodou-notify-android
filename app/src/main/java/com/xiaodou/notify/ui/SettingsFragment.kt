@@ -31,6 +31,7 @@ import com.xiaodou.notify.util.AppLockGuard
 import com.xiaodou.notify.util.AppLockHelper
 import com.xiaodou.notify.util.IconHelper
 import com.xiaodou.notify.util.AppLockPolicy
+import com.xiaodou.notify.util.AppLockRateLimiter
 import com.xiaodou.notify.util.LockRecovery
 import com.xiaodou.notify.util.PinHelper
 import com.xiaodou.notify.util.ProHelper
@@ -119,6 +120,10 @@ class SettingsFragment : Fragment() {
             binding.tvStatusFilter.text = getString(
                 if (prefs.filterPaused) R.string.settings_status_filter_off
                 else R.string.settings_status_filter_on
+            )
+            val fallback = com.xiaodou.notify.data.CryptoHelper.isFallbackActive
+            binding.tvStatusCrypto.text = getString(
+                if (fallback) R.string.settings_crypto_fallback else R.string.settings_crypto_ok
             )
         }
         refreshStatus()
@@ -283,6 +288,7 @@ class SettingsFragment : Fragment() {
         }
 
         binding.btnExport.setOnClickListener {
+            requireUnlockThen {
             // FR-H6 + v1.5.0 Pro：免费版限近 7 / 30 天，"全部"需 Pro
             val isPro = ProHelper.isActive(prefs)
             val ranges = if (isPro)
@@ -308,6 +314,7 @@ class SettingsFragment : Fragment() {
                     exportLauncher.launch("小豆通知_${System.currentTimeMillis()}.csv")
                 }
                 .show()
+            }
         }
 
         // 排除 App（FR-E8）
@@ -360,11 +367,14 @@ class SettingsFragment : Fragment() {
                     )
                 }
             } else {
-                prefs.appLockEnabled = false
-                AppLockPolicy.clear(prefs)
-                AppLockGuard.unlock()
-                refreshLockConfig()
-                Toast.makeText(requireContext(), R.string.app_lock_off, Toast.LENGTH_SHORT).show()
+                requireUnlockThen {
+                    prefs.appLockEnabled = false
+                    AppLockPolicy.clear(prefs)
+                    AppLockRateLimiter.onSuccess(prefs)
+                    AppLockGuard.unlock()
+                    refreshLockConfig()
+                    Toast.makeText(requireContext(), R.string.app_lock_off, Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -427,11 +437,16 @@ class SettingsFragment : Fragment() {
             MaterialAlertDialogBuilder(requireContext())
                 .setMessage(R.string.settings_clear_confirm)
                 .setPositiveButton(R.string.action_ok) { _, _ ->
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        app.database.notificationDao().clearAll()
-                        app.database.aiFeedbackDao().clearAll()
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(requireContext(), R.string.settings_cleared, Toast.LENGTH_SHORT).show()
+                    requireUnlockThen {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            app.database.notificationDao().clearAll()
+                            app.database.aiFeedbackDao().clearAll()
+                            com.xiaodou.notify.engine.FoldedNoticeStore.clear(requireContext())
+                            com.xiaodou.notify.util.RestoredIntentStore.clear(requireContext())
+                            com.xiaodou.notify.ui.HistoryFragment.clearDecryptCache()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(requireContext(), R.string.settings_cleared, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -519,6 +534,15 @@ class SettingsFragment : Fragment() {
         }
     }
 
+    /**
+     * v1.7.32：敏感设置（关闭应用锁/改解锁方式/改安全问题/导出/清空）统一先验证身份，
+     * 与「改 PIN 需验证」保持一致，避免宽限期内直接接管或导出明文 CSV。
+     */
+    private fun requireUnlockThen(action: () -> Unit) {
+        if (!app.prefs.appLockEnabled) { action(); return }
+        AppLockHelper.prompt(requireActivity(), app.prefs, onSuccess = action, onFail = {})
+    }
+
     /** v1.7.31：查看/移除用户白名单（取消勾选即移出白名单，下一条通知恢复过滤） */
     private fun showUserWhitelist() {
         val pkgs = app.prefs.whitelistedPackages().sorted()
@@ -546,27 +570,35 @@ class SettingsFragment : Fragment() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val dao = app.database.notificationDao()
-                val list = if (exportDays > 0) {
-                    val from = System.currentTimeMillis() - exportDays * 86_400_000L
-                    dao.queryForExport(from, System.currentTimeMillis(), "")
-                } else {
-                    dao.queryForExport(0L, Long.MAX_VALUE, "")
-                }
+                val from = if (exportDays > 0) System.currentTimeMillis() - exportDays * 86_400_000L else 0L
+                val to = if (exportDays > 0) System.currentTimeMillis() else Long.MAX_VALUE
                 val out = requireContext().contentResolver.openOutputStream(uri) ?: return@launch
                 OutputStreamWriter(out, Charsets.UTF_8).use { w ->
                     w.write("\uFEFF") // UTF-8 BOM，Excel 中文不乱码
                     w.write("时间,应用,包名,标题,正文,处理结果,原因,骚扰概率,类型\n")
                     val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-                    list.forEach { e ->
-                        fun esc(s: String) = "\"${s.replace("\"", "\"\"")}\""
-                        w.write(listOf(
-                            sdf.format(Date(e.timestamp)),
-                            esc(e.appName), esc(e.packageName),
-                            esc(CryptoHelper.decrypt(e.titleEnc)),
-                            esc(CryptoHelper.decrypt(e.textEnc)),
-                            e.result, esc(e.filterReason ?: ""), e.score.toString(), esc(e.category ?: "")
-                        ).joinToString(","))
-                        w.write("\n")
+                    // v1.7.32：每 500 条分批读取流式写出，避免 25068 条全表进内存 OOM
+                    var offset = 0
+                    val chunk = 500
+                    while (true) {
+                        val batch = dao.queryForExport(from, to, "", chunk, offset)
+                        if (batch.isEmpty()) break
+                        batch.forEach { e ->
+                            fun esc(s: String): String {
+                                val safe = if (s.isNotEmpty() && "=+@-".contains(s.first())) "'$s" else s
+                                return "\"${safe.replace("\"", "\"\"")}\""
+                            }
+                            w.write(listOf(
+                                sdf.format(Date(e.timestamp)),
+                                esc(e.appName), esc(e.packageName),
+                                esc(CryptoHelper.decrypt(e.titleEnc)),
+                                esc(CryptoHelper.decrypt(e.textEnc)),
+                                e.result, esc(e.filterReason ?: ""), e.score.toString(), esc(e.category ?: "")
+                            ).joinToString(","))
+                            w.write("\n")
+                        }
+                        offset += batch.size
+                        if (batch.size < chunk) break
                     }
                 }
                 withContext(Dispatchers.Main) {
@@ -605,6 +637,16 @@ class SettingsFragment : Fragment() {
             val connected = permissionOn && NotificationMonitorService.isConnected
             binding.tvStatusListener.text = getString(
                 if (connected) R.string.settings_status_on else R.string.settings_status_off
+            )
+            // v1.7.32：加密降级常驻显眼告知，Keystore 恢复后自动回迁
+            val fallback = com.xiaodou.notify.data.CryptoHelper.isFallbackActive
+            binding.tvStatusCrypto.text = getString(
+                if (fallback) R.string.settings_crypto_fallback else R.string.settings_crypto_ok
+            )
+            binding.tvStatusCrypto.setTextColor(
+                requireContext().getColor(
+                    if (fallback) R.color.badge_filtered_text else R.color.text_secondary
+                )
             )
             binding.tvStatusFilter.text = getString(
                 if (app.prefs.filterPaused) R.string.settings_status_filter_off
@@ -686,6 +728,7 @@ class SettingsFragment : Fragment() {
 
         binding.rowLockMethod.setOnClickListener {
             if (!app.prefs.appLockEnabled) return@setOnClickListener
+            requireUnlockThen {
             val labels = arrayOf(
                 getString(R.string.lock_method_pin),
                 getString(R.string.lock_method_biometric),
@@ -704,11 +747,12 @@ class SettingsFragment : Fragment() {
                 }
                 .setNegativeButton(R.string.action_cancel, null)
                 .show()
+            }
         }
 
         binding.rowLockRecovery.setOnClickListener {
             if (!app.prefs.appLockEnabled) return@setOnClickListener
-            showRecoverySetup()
+            requireUnlockThen { showRecoverySetup() }
         }
     }
 
@@ -716,7 +760,8 @@ class SettingsFragment : Fragment() {
         val qIdx = app.prefs.recoveryQuestionIndex.coerceIn(0..LockRecovery.QUESTIONS.lastIndex)
         val questions = LockRecovery.QUESTIONS.map { getString(it) }.toTypedArray()
         val answer = EditText(requireContext()).apply {
-            inputType = InputType.TYPE_CLASS_TEXT
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
             hint = getString(R.string.recovery_answer_hint)
             setSingleLine(true)
             val pad = (16 * resources.displayMetrics.density).toInt()

@@ -35,7 +35,7 @@ object RuleEngine {
     fun allMatches(rules: List<FilterRule>, ctx: MatchContext): List<MatchResult> =
         rules.mapNotNull { rule -> matches(rule, ctx)?.let { MatchResult(rule, it) } }
 
-    private fun matches(rule: FilterRule, ctx: MatchContext): String? {
+    fun matches(rule: FilterRule, ctx: MatchContext): String? {
         if (!rule.enabled) return null
 
         // App 维度

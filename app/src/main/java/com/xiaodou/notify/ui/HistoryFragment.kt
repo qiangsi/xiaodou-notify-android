@@ -42,7 +42,6 @@ class HistoryFragment : Fragment() {
     private var _binding: FragmentHistoryBinding? = null
     private val binding get() = _binding!!
     private lateinit var adapter: NotificationAdapter
-    private var all: List<com.xiaodou.notify.data.NotificationEntity> = emptyList()
     private var keyword = ""
     private var filter = FILTER_ALL
     private var searchJob: Job? = null
@@ -94,6 +93,10 @@ class HistoryFragment : Fragment() {
         @Volatile
         @JvmStatic
         var lastComputeMs = 0L
+
+        /** v1.7.32：清空数据时同步清除明文解密缓存 */
+        @JvmStatic
+        fun clearDecryptCache() = DecryptCache.clear()
 
         /** 由统计页指标数字跳转进来时，带一个初始筛选维度 */
         fun newInstance(filter: Int = FILTER_ALL) = HistoryFragment().apply {
@@ -194,12 +197,11 @@ class HistoryFragment : Fragment() {
      */
     private fun observeHistory() {
         viewLifecycleOwner.lifecycleScope.launch {
-            app!!.database.notificationDao().observeAll()
+            // v1.7.32：只观察最新窗口，不再把全表 25068 条密文反复重发进内存
+            app!!.database.notificationDao().observePaged(500)
                 .conflate()
                 .collect { list ->
-                    PerfTracer.event("observeAll-emit", "rows=${list.size}")
-                    all = list
-                    // 不可见时只更新快照；可见时由 onHiddenChanged / onResume 请求重算
+                    PerfTracer.event("observePaged-emit", "rows=${list.size}")
                     if (fragmentVisible) applyList()
                 }
         }
@@ -233,18 +235,10 @@ class HistoryFragment : Fragment() {
         val a = app ?: return
         reloadJob?.cancel()
         reloadJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
-            val fresh = try {
-                val dao = a.database.notificationDao()
-                val count = dao.countAll()
-                if (count == all.size && count > 0) {
-                    withContext(Dispatchers.Main) { if (fragmentVisible) applyList() }
-                    return@launch
-                }
-                dao.observeAll().first()
-            } catch (e: Exception) { return@launch }
+            // v1.7.32：保底直读一次窗口快照（不再全表），随后触发单一消费者重算
+            try { a.database.notificationDao().observePaged(renderLimit).first() } catch (e: Exception) { return@launch }
             withContext(Dispatchers.Main) {
                 if (!isAdded || _binding == null || !fragmentVisible) return@withContext
-                all = fresh
                 applyList()
             }
         }
@@ -345,63 +339,98 @@ class HistoryFragment : Fragment() {
      */
     private suspend fun computeAndRender() {
         // 捕获本次请求的参数快照，避免计算期间被后续交互改写
-        val snapshot = all
+        val a = app ?: return
+        val dao = a.database.notificationDao()
         val currentFilter = filter
         val currentDay = selectedDay
         val currentType = selectedType
         val currentKeyword = keyword
-        val showFeedback = app?.prefs?.showFeedbackNotices == true
-        val todoIds = app?.prefs?.todoIdSet() ?: emptySet()
+        val showFeedback = a.prefs.showFeedbackNotices
+        val todoIds = a.prefs.todoIdSet()
+        val limit = renderLimit
 
-        PerfTracer.event("applyList-start", "rows=${snapshot.size} filter=$currentFilter kw=${currentKeyword.length}")
+        PerfTracer.event("applyList-start", "limit=$limit filter=$currentFilter kw=${currentKeyword.length}")
         val t0 = System.nanoTime()
 
-        // v1.7.3：系统操作提示默认隐藏，只有开关打开才进入历史列表与计数
-        val scopeAll = if (showFeedback) snapshot
-        else snapshot.filter { it.category != com.xiaodou.notify.engine.FeedbackNoticeFilter.CATEGORY }
-        var list: List<NotificationEntity> = scopeAll
-        if (currentFilter == FILTER_KEPT) list = list.filter { it.result == Result.KEPT }
-        if (currentFilter == FILTER_FILTERED) list = list.filter { it.result != Result.KEPT }
-        if (currentFilter == FILTER_LEARNED) list = list.filter { it.marked != null }
-        if (currentFilter == FILTER_TODO) list = list.filter { todoIds.contains(it.id) }
-        if (currentType != null) list = list.filter { it.category == currentType }
+        // v1.7.32：概览计数下推 SQL 单条聚合，不再遍历全表内存
+        val summary = try { dao.summaryVisible(showFeedback) } catch (e: Exception) { return }
+        val kept = summary.kept
+        val filtered = summary.total - kept
+        val learned = summary.learned
+        val todoCount = try { dao.byIds(todoIds.take(400).toList()).size } catch (e: Exception) { 0 }
+        currentCoroutineContext().ensureActive()
+
+        // 日期窗（本地时区自然日）下推 SQL
+        var from = 0L
+        var to = 0L
         if (currentDay != null) {
-            // 后台线程内一次性创建 formatter，避免逐条 new（口径不变：本地时区 yyyy-MM-dd）
-            val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-            list = list.filter { dayFmt.format(Date(it.timestamp)) == currentDay }
-        }
-        if (currentKeyword.isNotEmpty()) {
-            val kw = currentKeyword.lowercase()
-            list = list.filter { item ->
-                // 一次解密同时复用标题与正文，避免对同一条走两次缓存查询/解密
-                val (title, text) = DecryptCache.plain(item)
-                item.appName.lowercase().contains(kw) ||
-                item.packageName.lowercase().contains(kw) ||
-                title.lowercase().contains(kw) ||
-                text.lowercase().contains(kw) ||
-                (item.filterReason ?: "").lowercase().contains(kw) // 按命中规则/原因搜索
+            val parts = currentDay.split("-").mapNotNull { it.toIntOrNull() }
+            if (parts.size == 3) {
+                val cal = Calendar.getInstance().apply {
+                    set(parts[0], parts[1] - 1, parts[2], 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                from = cal.timeInMillis
+                to = from + 86_400_000L
             }
         }
-        currentCoroutineContext().ensureActive()
+        val resultArg: String? = if (currentFilter == FILTER_KEPT) Result.KEPT else null
+        val excludeKept = currentFilter == FILTER_FILTERED
+        val onlyLearned = currentFilter == FILTER_LEARNED
 
-        // 概览计数（FR-H7）：一次遍历算完四个数，避免四次全表 count
-        var kept = 0
-        var filtered = 0
-        var learned = 0
-        var todoCount = 0
-        for (e in scopeAll) {
-            if (e.result == Result.KEPT) kept++ else filtered++
-            if (e.marked != null) learned++
-            if (todoIds.contains(e.id)) todoCount++
+        val visible: List<NotificationEntity>
+        val totalMatched: Int
+        val searchCapped: Boolean
+        if (currentFilter == FILTER_TODO) {
+            val todoList = try { dao.byIds(todoIds.toList()) } catch (e: Exception) { emptyList() }
+                .filter { showFeedback || it.category != com.xiaodou.notify.engine.FeedbackNoticeFilter.CATEGORY }
+                .filter { currentType == null || it.category == currentType }
+                .filter { from == 0L || it.timestamp in from until to }
+            totalMatched = todoList.size
+            visible = todoList.take(limit)
+            searchCapped = false
+        } else if (currentKeyword.isNotEmpty()) {
+            // 密文无法 SQL LIKE：分批限量解密扫描（最多 3000 条），避免全表解密卡死
+            val kw = currentKeyword.lowercase()
+            val found = mutableListOf<NotificationEntity>()
+            val cap = 3000
+            var offset = 0
+            while (offset < cap) {
+                val batch = try {
+                    dao.queryFiltered(
+                        showFeedback, resultArg, excludeKept, currentType, onlyLearned,
+                        from, to, 500, offset
+                    )
+                } catch (e: Exception) { break }
+                if (batch.isEmpty()) break
+                for (item in batch) {
+                    val (title, text) = DecryptCache.plain(item)
+                    if (item.appName.lowercase().contains(kw) ||
+                        item.packageName.lowercase().contains(kw) ||
+                        title.lowercase().contains(kw) ||
+                        text.lowercase().contains(kw) ||
+                        (item.filterReason ?: "").lowercase().contains(kw)
+                    ) found.add(item)
+                }
+                offset += batch.size
+                currentCoroutineContext().ensureActive()
+                if (batch.size < 500) break
+            }
+            searchCapped = offset >= cap
+            totalMatched = found.size
+            visible = found.take(limit)
+        } else {
+            totalMatched = try {
+                dao.countFiltered(showFeedback, resultArg, excludeKept, currentType, onlyLearned, from, to)
+            } catch (e: Exception) { 0 }
+            visible = try {
+                dao.queryFiltered(showFeedback, resultArg, excludeKept, currentType, onlyLearned, from, to, limit, 0)
+            } catch (e: Exception) { emptyList() }
+            searchCapped = false
         }
         currentCoroutineContext().ensureActive()
 
-        // 只渲染最近 renderLimit 条，避免 25068 条全表解密 + DiffUtil 拖死首屏
-        val totalMatched = list.size
-        val hasMore = totalMatched > renderLimit
-        val visible = if (hasMore) list.take(renderLimit) else list
-
-        // 时间轴分组（含后台预解密）与 DiffUtil 差异计算同样在后台完成
+        val hasMore = totalMatched > visible.size
         val grouped = NotificationAdapter.group(visible, groupByDay = currentDay == null)
         currentCoroutineContext().ensureActive()
         val diff = adapter.computeDiff(grouped)
@@ -410,7 +439,7 @@ class HistoryFragment : Fragment() {
         val ms = (System.nanoTime() - t0) / 1_000_000f
         lastComputeMs = ms.toLong()
         lastRenderCount = visible.size
-        lastRenderLimit = renderLimit
+        lastRenderLimit = limit
         PerfTracer.event("applyList-compute", "${String.format("%.1f", ms)} ms")
 
         withContext(Dispatchers.Main) {
@@ -431,7 +460,8 @@ class HistoryFragment : Fragment() {
 
             binding.btnLoadMore.visibility = if (hasMore) View.VISIBLE else View.GONE
             if (hasMore) {
-                binding.btnLoadMore.text = "加载更多历史（已显示 ${visible.size} / $totalMatched 条）"
+                val scopeNote = if (searchCapped) "（搜索最新 3000 条）" else ""
+                binding.btnLoadMore.text = "加载更多历史（已显示 ${visible.size} / $totalMatched 条$scopeNote）"
             }
 
             binding.tvEmpty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE

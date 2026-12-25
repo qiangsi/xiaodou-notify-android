@@ -77,6 +77,32 @@ object DiagnosticProbe {
         }
     }
 
+    /** v1.7.32：系统未真正移除通知的失败留痕（绝不含正文） */
+    private val dismissFailLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun onDismissFail(reason: String) {
+        val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        synchronized(dismissFailLog) {
+            dismissFailLog.add("$ts 消除失败：$reason")
+            while (dismissFailLog.size > 8) dismissFailLog.removeAt(0)
+        }
+    }
+
+    /** v1.7.32：后台协程未捕获异常与重绑限频留痕（绝不含正文） */
+    private val runtimeWarnLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun onBackgroundError(detail: String) = runtimeWarn("后台异常：$detail")
+
+    fun onRebindSkipped(detail: String) = runtimeWarn("重绑：$detail")
+
+    private fun runtimeWarn(line: String) {
+        val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        synchronized(runtimeWarnLog) {
+            runtimeWarnLog.add("$ts $line")
+            while (runtimeWarnLog.size > 8) runtimeWarnLog.removeAt(0)
+        }
+    }
+
     // ------------------------------------------------------------------
     // 钩子：由 NotificationMonitorService 调用
     // ------------------------------------------------------------------
@@ -332,6 +358,16 @@ object DiagnosticProbe {
         if (restoreLines.isNotEmpty()) {
             sb.appendLine("恢复通知（最近 ${restoreLines.size} 条，不含正文）：")
             restoreLines.forEach { sb.appendLine("  $it") }
+        }
+        val dismissFailLines = synchronized(dismissFailLog) { dismissFailLog.toList() }
+        if (dismissFailLines.isNotEmpty()) {
+            sb.appendLine("消除失败（最近 ${dismissFailLines.size} 条，不含正文）：")
+            dismissFailLines.forEach { sb.appendLine("  $it") }
+        }
+        val warnLines = synchronized(runtimeWarnLog) { runtimeWarnLog.toList() }
+        if (warnLines.isNotEmpty()) {
+            sb.appendLine("运行告警（最近 ${warnLines.size} 条）：")
+            warnLines.forEach { sb.appendLine("  $it") }
         }
         sb.appendLine()
 

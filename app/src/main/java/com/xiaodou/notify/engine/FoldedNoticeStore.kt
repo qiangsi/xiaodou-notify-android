@@ -1,6 +1,7 @@
 package com.xiaodou.notify.engine
 
 import android.content.Context
+import com.xiaodou.notify.data.CryptoHelper
 import com.xiaodou.notify.util.Prefs
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -10,9 +11,12 @@ import java.util.Locale
  * v1.7.17 收纳盒：被「静默消除」的不重要通知不是消失，而是折叠进通知栏的一条汇总通知里。
  *
  * 设计要点（与静音铁律一致）：
- *  - 只记录「哪条通知被收起来了」这一元数据，用于展示；通知正文早已在别处加密落库，这里只存标题摘要。
+ *  - 只记录「哪条通知被收起来了」这一元数据，用于展示；通知正文早已在别处加密落库；
+ *  - v1.7.32：标题摘要改为 CryptoHelper 加密后落盘，与「通知内容加密」声称一致；
+ *    兼容升级前已落盘的明文条目，读后下一次写自动转为密文；
+ *  - 所有读写加 @Synchronized，避免并发通知回调丢更新；
+ *  - 环形最多 20 条，存 Prefs，重启后汇总通知仍能恢复；
  *  - 绝不写 ringerMode / 音量，绝不动系统铃声。
- *  - 环形最多 20 条，存 Prefs（分隔字符串，避免额外依赖），重启后汇总通知仍能恢复。
  */
 object FoldedNoticeStore {
 
@@ -25,6 +29,7 @@ object FoldedNoticeStore {
     @Volatile
     private var cache: List<Entry>? = null
 
+    @Synchronized
     private fun load(ctx: Context): List<Entry> {
         cache?.let { return it }
         val raw = Prefs(ctx).foldedNotices
@@ -32,7 +37,10 @@ object FoldedNoticeStore {
             val p = line.split(SEP, limit = 4)
             if (p.size == 4) {
                 val t = p[0].toLongOrNull() ?: 0L
-                Entry(t, p[1], p[2], p[3])
+                // 兼容旧明文：解密失败/返回占位符时保留原字符串；新写入一律密文
+                val dec = try { CryptoHelper.decrypt(p[2]) } catch (e: Exception) { "" }
+                val title = if (dec.isBlank() || dec.startsWith("[内容已加密")) p[2] else dec
+                Entry(t, p[1], title, p[3])
             } else null
         }
         cache = parsed
@@ -55,7 +63,14 @@ object FoldedNoticeStore {
             .map { (app, list) -> AppGroup(app, list.sortedByDescending { it.time }) }
             .sortedByDescending { it.latestTime }
 
+    private fun persist(ctx: Context, list: List<Entry>) {
+        Prefs(ctx).foldedNotices = list.joinToString("\n") { e ->
+            listOf(e.time.toString(), e.app, CryptoHelper.encrypt(e.title), e.reason).joinToString(SEP)
+        }
+    }
+
     /** 收纳一条通知，返回当前总数 */
+    @Synchronized
     fun add(ctx: Context, app: String, title: String, reason: String): Int {
         val safeApp = app.replace(SEP, " ").replace('\n', ' ').take(40)
         val safeTitle = title.replace(SEP, " ").replace('\n', ' ').take(80)
@@ -64,13 +79,12 @@ object FoldedNoticeStore {
         list.add(Entry(System.currentTimeMillis(), safeApp, safeTitle, safeReason))
         while (list.size > MAX) list.removeAt(0)
         cache = list
-        Prefs(ctx).foldedNotices = list.joinToString("\n") { e ->
-            listOf(e.time.toString(), e.app, e.title, e.reason).joinToString(SEP)
-        }
+        persist(ctx, list)
         return list.size
     }
 
-    /** v1.7.27：用户恢复/标为正常后，把对应条目从「保护中」收纳盒移除，避免汇总仍显示已恢复的通知 */
+    /** v1.7.27：用户恢复/标为正常后，把对应条目从「保护中」收纳盒移除 */
+    @Synchronized
     fun remove(ctx: Context, app: String, title: String): Boolean {
         val list = load(ctx).toMutableList()
         val key = title.replace(SEP, " ").replace('\n', ' ').take(20)
@@ -80,18 +94,18 @@ object FoldedNoticeStore {
         if (idx < 0) return false
         list.removeAt(idx)
         cache = list
-        Prefs(ctx).foldedNotices = list.joinToString("\n") { e ->
-            listOf(e.time.toString(), e.app, e.title, e.reason).joinToString(SEP)
-        }
+        persist(ctx, list)
         return true
     }
 
+    @Synchronized
     fun clear(ctx: Context) {
         cache = emptyList()
         Prefs(ctx).foldedNotices = ""
     }
 
-    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-
-    fun formatTime(t: Long): String = try { timeFmt.format(Date(t)) } catch (e: Exception) { "" }
+    /** 每次新建 SimpleDateFormat，避免共享实例在多线程下损坏 */
+    fun formatTime(t: Long): String = try {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(t))
+    } catch (e: Exception) { "" }
 }

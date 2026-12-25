@@ -154,14 +154,23 @@ class RulesFragment : Fragment() {
                     ?: return@launch
                 val arr = JSONArray(text)
                 val existingNames = currentRules.map { it.name }.toSet()
-                var added = 0; var skipped = 0
+                var added = 0; var skipped = 0; var webhookPending = 0
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val name = o.optString("name", "").ifBlank { "导入规则 $i" }
                     if (name in existingNames) { skipped++; continue }
+                    val action = o.optString("action", Actions.DISMISS).takeIf { it in Actions.ALL } ?: Actions.DISMISS
+                    val param = o.optString("actionParam", "")
+                    // v1.7.32（P1 安全）：导入路径与手工建规则同口径。
+                    // Webhook 规则会把解密后的通知全文发往外部目的地，导入时一律禁用且只接受 https，
+                    // 非 https / 无目的地直接跳过，杜绝「导入 JSON 即静默全量外发」。
+                    if (action == Actions.WEBHOOK) {
+                        if (!param.startsWith("https://", ignoreCase = true)) { skipped++; continue }
+                        webhookPending++
+                    }
                     val rule = FilterRule(
                         name = name,
-                        enabled = o.optBoolean("enabled", true),
+                        enabled = if (action == Actions.WEBHOOK) false else o.optBoolean("enabled", true),
                         packageNames = o.optString("packageNames", ""),
                         keywordInclude = o.optString("keywordInclude", ""),
                         keywordExclude = o.optString("keywordExclude", ""),
@@ -170,15 +179,17 @@ class RulesFragment : Fragment() {
                         daysOfWeek = o.optString("daysOfWeek", ""),
                         chargingOnly = o.optBoolean("chargingOnly", false),
                         screenOffOnly = o.optBoolean("screenOffOnly", false),
-                        action = o.optString("action", Actions.DISMISS).takeIf { it in Actions.ALL } ?: Actions.DISMISS,
-                        actionParam = o.optString("actionParam", ""),
+                        action = action,
+                        actionParam = param,
                         priority = o.optInt("priority", 0)
                     )
                     app.database.ruleDao().insert(rule)
                     added++
                 }
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(requireContext(), getString(R.string.rule_import_done, added, skipped), Toast.LENGTH_SHORT).show()
+                    val msg = getString(R.string.rule_import_done, added, skipped) +
+                        if (webhookPending > 0) "\n" + getString(R.string.rule_import_webhook_pending, webhookPending) else ""
+                    Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
