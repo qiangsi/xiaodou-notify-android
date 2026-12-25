@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.xiaodou.notify.XiaodouApp
+import com.xiaodou.notify.engine.FallbackMigration
 import kotlinx.coroutines.launch
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -194,6 +195,9 @@ object CryptoHelper {
                 return@launch
             }
             if (fbRows < 0) return@launch   // 查不动就什么都不做，绝不推进状态
+            // v1.7.34：只要库里有 FB 行就持久化待回迁标记，覆盖从 v1.0.33 升级、
+            // 标记从未写过的用户；回迁部分失败时设置页不再谎称「Keystore 正常」。
+            if (FallbackMigration.shouldSetPending(fbRows)) setFallbackPending(true)
             // 自检：Keystore 真的可用才回迁
             val probe = try { encrypt("migrate-check-${System.currentTimeMillis()}") }
             catch (e: Exception) { return@launch }
@@ -209,41 +213,52 @@ object CryptoHelper {
                     for (row in batch) {
                         lastId = row.id
                         try {
-                            val title = if (row.titleEnc.startsWith(FB_PREFIX)) decrypt(row.titleEnc) else row.titleEnc
-                            val text = if (row.textEnc.startsWith(FB_PREFIX)) decrypt(row.textEnc) else row.textEnc
-                            val big = row.bigTextEnc?.let { if (it.startsWith(FB_PREFIX)) decrypt(it) else it }
-                            if (title == DECRYPT_FAIL || text == DECRYPT_FAIL || big == DECRYPT_FAIL) {
-                                failures++
-                                continue   // 原样保留，下次启动再试，绝不写回占位符
-                            }
-                            val newTitle = if (row.titleEnc.startsWith(FB_PREFIX)) encrypt(title) else row.titleEnc
-                            val newText = if (row.textEnc.startsWith(FB_PREFIX)) encrypt(text) else row.textEnc
-                            val newBig = row.bigTextEnc?.let { if (it.startsWith(FB_PREFIX)) encrypt(big!!) else it }
-                            if (newTitle.startsWith(FB_PREFIX) || newText.startsWith(FB_PREFIX) ||
-                                newBig?.startsWith(FB_PREFIX) == true) {
-                                // Keystore 中途又降级：立刻停，不清状态、不删密钥
-                                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
-                                    "密文回迁中止：Keystore 再次降级，兜底密钥保留"
+                            // v1.7.34：判定逻辑抽到纯 Kotlin 的 FallbackMigration，配 JVM 单测
+                            val decision = FallbackMigration.decide(
+                                FallbackMigration.Row(row.id, row.titleEnc, row.textEnc, row.bigTextEnc),
+                                ::decrypt, ::encrypt
+                            )
+                            when (decision) {
+                                is FallbackMigration.Outcome.Write -> dao.update(
+                                    row.copy(
+                                        titleEnc = decision.update.titleEnc,
+                                        textEnc = decision.update.textEnc,
+                                        bigTextEnc = decision.update.bigTextEnc
+                                    )
                                 )
-                                return@launch
+                                is FallbackMigration.Outcome.Skip -> {
+                                    failures++   // 原样保留，下次启动再试，绝不写回占位符
+                                }
+                                is FallbackMigration.Outcome.Abort -> {
+                                    com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                                        "密文回迁中止：Keystore 再次降级，兜底密钥保留"
+                                    )
+                                    return@launch
+                                }
                             }
-                            dao.update(row.copy(titleEnc = newTitle, textEnc = newText, bigTextEnc = newBig))
                         } catch (ex: Exception) {
                             failures++
                             lastError = "回迁单行失败: ${ex.javaClass.simpleName}"
                         }
                     }
-                    if (batch.size < chunk) break
+                    // 游标只按本批最大 id 前进，绝不按写回行数偏移导致跳批
+                    val (cursor, more) = FallbackMigration.nextCursor(
+                        batch.map { FallbackMigration.Row(it.id, it.titleEnc, it.textEnc, it.bigTextEnc) }, chunk
+                    )
+                    lastId = cursor
+                    if (!more) break
                 }
                 val left = dao.countFallbackEncrypted()
-                if (left == 0 && failures == 0) {
+                if (FallbackMigration.shouldClearPending(left, failures)) {
                     setFallbackPending(false)
                 } else {
+                    setFallbackPending(true)
                     com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
                         "密文回迁未全成：剩余 $left 行、失败 $failures 行；兜底密钥保留，下次启动继续"
                     )
                 }
             } catch (e: Exception) {
+                setFallbackPending(true)
                 com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
                     "密文回迁中止: ${e.javaClass.simpleName}；兜底密钥保留"
                 )

@@ -150,9 +150,13 @@ class NotificationMonitorService : NotificationListenerService() {
             }
         }
 
-        /** 验证码识别正则：6~8 位数字（可含字母），独立成词或紧邻「验证码/.code」上下文 */
+        /** 验证码识别正则：4~8 位数字/大写字母，独立成词 */
         private val CODE_PATTERN = Regex("(?<![A-Za-z0-9])([A-Z0-9]{4,8}|\\d{4,8})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
-        private val CODE_HINT = listOf("验证码", "校验码", "动态码", "code", "取件码", "取件")
+        private val CODE_HINT = listOf("验证码", "校验码", "动态码", "取件码", "取件")
+        /** v1.7.34：裸 "code" 改为词边界匹配，barcode/postcode + 数字不再误判验证码保护类 */
+        private val CODE_WORD = Regex("(?<![A-Za-z])code(?![A-Za-z])", RegexOption.IGNORE_CASE)
+        private fun hasCodeHint(text: String): Boolean =
+            CODE_HINT.any { text.contains(it, ignoreCase = true) } || CODE_WORD.containsMatchIn(text)
 
         /**
          * v1.7.22 短信识别：系统短信 App 包名（各大 ROM）。
@@ -172,10 +176,13 @@ class NotificationMonitorService : NotificationListenerService() {
         fun isAuthNotice(pkg: String, title: String, text: String): Boolean =
             com.xiaodou.notify.engine.NoticePolicy.isAuthNotice(pkg, title, text)
 
-        /** 判断是否为短信类通知：默认短信应用包名优先，白名单 + 包名特征兜底 */
+        /**
+         * v1.7.34：只认默认短信应用 + 已知 ROM 短信包名精确表。
+         * 删掉 ".mms"/".messaging" 子串启发式与 startsWith(".") 通配，
+         * 避免任意聊天/工具类 App 被误判为短信而绕过用户规则。
+         */
         fun isSmsPackage(ctx: Context, pkg: String): Boolean {
-            if (SMS_APP_PACKAGES.any { pkg == it || pkg.startsWith(it + ".") }) return true
-            if (pkg.contains(".mms") || pkg.endsWith(".sms") || pkg.contains(".messaging")) return true
+            if (pkg in SMS_APP_PACKAGES) return true
             return try {
                 android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) == pkg
             } catch (e: Exception) { false }
@@ -599,7 +606,7 @@ class NotificationMonitorService : NotificationListenerService() {
     ) {
         if (!app.prefs.codeCopyEnabled || category != "code") return
         val combined = "$title $text"
-        if (!CODE_HINT.any { combined.contains(it, ignoreCase = true) }) return
+        if (!hasCodeHint(combined)) return
         val code = CODE_PATTERN.findAll(combined)
             .map { it.value }
             .firstOrNull { it.length in 4..8 } ?: return
@@ -638,7 +645,7 @@ class NotificationMonitorService : NotificationListenerService() {
     /** 通知类型分类：验证码 / 账号授权 / 常驻 / 媒体 / 普通（FR-H2 类型筛选） */
     private fun categorize(sbn: StatusBarNotification, title: String, text: String): String {
         val combined = "$title $text"
-        if (CODE_HINT.any { combined.contains(it, ignoreCase = true) } && CODE_PATTERN.containsMatchIn(combined)) return "code"
+        if (hasCodeHint(combined) && CODE_PATTERN.containsMatchIn(combined)) return "code"
         if (isAuthNotice(sbn.packageName, title, text)) return "auth"
         if (sbn.isOngoing) return "ongoing"
         val cat = sbn.notification.category ?: ""

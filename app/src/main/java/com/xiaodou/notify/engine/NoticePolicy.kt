@@ -1,12 +1,11 @@
 package com.xiaodou.notify.engine
 
 /**
- * v1.7.33 全局通知优先级 / 豁免表。
+ * v1.7.33 全局通知优先级 / 豁免表；v1.7.34 收紧可信授权来源前缀。
  *
  * 所有会「消除原通知」的环节必须统一查询 [isProtected]，绝不允许绕过本表误杀验证码、
  * 账号授权、来电、媒体播放或常驻通知；只有显式 KEEP 规则与用户白名单可以早于本表放行。
  *
- * v1.7.33：auth 判定限定可信包名，杜绝任意 App 用「账号安全/授权登录」文案伪造重要类别。
  * 纯 Kotlin 无 Android 依赖，便于 JVM 单测覆盖。
  */
 object NoticePolicy {
@@ -23,17 +22,24 @@ object NoticePolicy {
     fun mayDismiss(category: String?, action: String): Boolean =
         action != com.xiaodou.notify.data.Actions.KEEP && !isProtected(category)
 
-    /** 可信授权来源：GitHub / Google / 系统商店 / 主流账号服务 */
+    /** 可信授权来源：精确包名表（GitHub / Google / 系统商店 / 主流账号服务 / 国内支付与银行） */
     val AUTH_PACKAGES = setOf(
         "com.github.android", "com.gitlab.android",
         "com.google.android.gms", "com.google.android.gm", "com.android.vending",
         "com.google.android.apps.authenticator2", "com.google.android.apps.restore",
         "com.microsoft.office.outlook", "com.microsoft.office.officehub",
-        "com.dropbox.android", "com.twitter.android", "com.linkedin.android"
+        "com.dropbox.android", "com.twitter.android", "com.linkedin.android",
+        "com.tencent.mm", "com.eg.android.AlipayGphone", "com.unionpay",
+        "com.icbc", "com.chinamworld.main", "com.cmbchina.ccd.pluto.cmbActivity",
+        "com.android.bankabc", "com.yitong.mbank.psbc"
     )
 
+    /**
+     * v1.7.34：只放行 Google Play 服务 / 官方 apps 子模块，
+     * 删掉 "com.google." 任意子包通配（第三方可用弱词伪造保护类别，属误放行方向）。
+     */
     private val AUTH_PREFIXES = listOf(
-        "com.google.", "com.github.", "com.gitlab.", "com.microsoft.", "com.android.vending"
+        "com.google.android.gms.", "com.google.android.apps."
     )
 
     fun isTrustedAuthPackage(pkg: String): Boolean =
@@ -60,10 +66,7 @@ object NoticePolicy {
         "security", "verify", "2fa", "two-factor"
     )
 
-    /**
-     * v1.7.33：只有可信来源的授权通知才升级为 auth。
-     * 旧实现任意 App 只要文案命中「账号安全/授权登录/含 google」即可伪造保护类别。
-     */
+    /** 只有可信来源的授权通知才升级为 auth；任意 App 文案不得伪造保护类别 */
     fun isAuthNotice(pkg: String, title: String, text: String): Boolean {
         if (!isTrustedAuthPackage(pkg)) return false
         val all = "$title $text"

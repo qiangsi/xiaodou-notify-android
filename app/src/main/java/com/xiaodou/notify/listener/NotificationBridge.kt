@@ -104,7 +104,8 @@ object NotificationBridge {
                 NotificationMonitorService.instance?.activeNotifications?.any { it.key == sysKey } == true
             } catch (e: Exception) { false }
             if (stillPosted) {
-                val hasIntent = com.xiaodou.notify.util.RestoredIntentStore.get(sysKey) != null
+                // v1.7.34：只探查不消费，否则真正的恢复会退化成打开 App 首页
+                val hasIntent = com.xiaodou.notify.util.RestoredIntentStore.peek(sysKey)
                 com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, hasIntent, true, "already_in_bar")
                 return RestoreResult(true, hasIntent, "already_in_bar", "原通知仍在通知栏")
             }

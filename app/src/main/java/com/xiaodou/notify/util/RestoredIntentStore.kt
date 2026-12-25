@@ -60,6 +60,15 @@ object RestoredIntentStore {
         }
     }
 
+    /** v1.7.34：只探查令牌是否存在，绝不消费（already_in_bar 判定用） */
+    @Synchronized
+    fun peek(sysKey: String?): Boolean {
+        if (sysKey.isNullOrBlank()) return false
+        if (cache.containsKey(sysKey)) return true
+        val enc = prefs()?.getString(KEY_PREFIX + sysKey, null) ?: return false
+        return decode(enc) != null
+    }
+
     /** 恢复时读取原点击意图；未命中返回 null。命中后即删除令牌，避免长期驻留。 */
     @Synchronized
     fun get(sysKey: String?): PendingIntent? {

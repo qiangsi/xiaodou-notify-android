@@ -25,6 +25,15 @@ jobs:
       # 真正门禁是单测 + androidTest 编译 + release 打包。
       - name: Unit tests, androidTest compile and release build
         run: bash gradlew testReleaseUnitTest assembleAndroidTest assembleRelease --no-daemon
+      # v1.7.34/v1.0.34：Room schema 随构建重新导出，漂移必须显式提交，不得静默丢弃
+      - name: Room schema drift check
+        run: |
+          if [ -n "$(git status --porcelain -- app/schemas)" ]; then
+            echo "Room schema has changed; commit the exported schema under app/schemas"
+            git status --porcelain -- app/schemas
+            git diff -- app/schemas
+            exit 1
+          fi
       - name: Upload unsigned release APK
         uses: actions/upload-artifact@v4
         with:

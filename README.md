@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.33**（versionCode 34）· 验收返工：加密回迁安全、CI 真绿、判定收紧 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.34**（versionCode 35）· 小残留返工：状态告知、令牌探查、判定词边界与 CI 门禁 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,15 +35,24 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=34
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=35
 └── README.md
 ```
 
 ## 更新记录
 
+### v1.0.34 · 小残留返工：状态告知、令牌探查、判定词边界与 CI 门禁（2026-12-25）
+- 加密回迁：只要库中查到 FB 行即持久化待回迁标记，回迁失败/中止分支也置标记，覆盖从 v1.0.33 升级、标记从未写过的用户，设置页不再谎称「Keystore 正常」；兜底密钥仍永不删除。
+- 抽出纯 Kotlin `FallbackMigration`（游标不跳批、解密失败跳过不写回、Keystore 中途降级中止、pending 状态判定）并配 5 个 JVM 单测，本版最危险的重写不再只靠读代码验收。
+- `RestoredIntentStore.peek()`：原通知仍在栏时只探查令牌不消费，后续恢复不再退化成打开 App 首页。
+- README 口径对齐：迁移测试随 CI 编译验证但不运行 `connectedAndroidTest`，`lintRelease` 历史告警不阻断门禁；CI 新增 Room schema 漂移检查，schema 变化必须显式提交。
+- `code` 裸词改词边界匹配（barcode/postcode + 数字不再误判验证码保护类）；短信包名只认默认短信应用与已知 ROM 精确表，删掉 `.mms`/`.messaging` 子串启发式。
+- `auth` 可信前缀从 `com.google.` 任意子包收紧为 Play 服务/官方 apps 子模块，并把微信/支付宝/主流银行授权来源补进精确表；营销判定拆硬话术与服务语境可豁免词、服务语境剔除宽泛词、弱词按不重叠区间计数（「免费试用」不再双计）。
+- 单测扩到 13 个（含回迁纯逻辑 5 个）。无成就轻量版，静音铁律不变。versionCode 35，可覆盖安装，数据不丢。
+
 ### v1.0.33 · 验收返工：加密回迁不再毁数据、CI 真绿、判定收紧（2026-12-25）
 - 重写 Keystore 降级密文回迁：按 id 游标分批、解密失败跳过不写回、复查库中 FB 行归零才清除待回迁状态；待回迁状态持久化到 SP（重启不再「永不回迁 + 假告知」）；兜底密钥永不删除，收纳盒/恢复令牌等库外旧密文不会变砖。
-- CI 补齐单测/androidTest 依赖与 `room.schemaLocation`，新增 `assembleAndroidTest` 编译门禁；迁移测试 `countAll()` 用 `runBlocking` 包装，README 的「迁移测试 + CI」声称现在成立。
+- CI 补齐单测/androidTest 依赖与 `room.schemaLocation`，新增 `assembleAndroidTest` 编译门禁；迁移测试 `countAll()` 用 `runBlocking` 包装并随 CI 编译验证。`connectedAndroidTest` 不在 CI 运行（无模拟器），迁移测试本身不执行；`lintRelease` 有历史告警，不阻断门禁。
 - 监听重绑：自动连续失败 3 次只暂停自动重绑，诊断页手动点可覆盖限频与封禁并重置计数，失败有明确提示；连接后补扫改为只补录不过滤，不再消除断连期用户留在栏里的通知，截断上限明示。
 - 消除实查读不到 `activeNotifications`（异常 / 实例为空 / 返回 null）一律按「无法确认=失败」，不再写「已收纳」假成功；原通知仍在栏时不再谎称有原点击意图。
 - 营销短信：强词分明确动作词 / 弱推广词两级，单个弱词（免费、活动、领取、流量包、续订等）不再直判营销，服务/交易结果语境直接放行；验证码正文任意位置保护；短链只认已知短链服务，删掉任意 `.cn/` 通配直判；「账号安全」不再整体逃逸。
@@ -53,7 +62,7 @@ XiaodouNotify/
 ### v1.0.32 · 判定优先级统一、消除/恢复实查、应用锁与隐私加固（2026-12-25）
 - 抽取全局 `NoticePolicy` 豁免表：`code/auth/call/media/ongoing` 永不进入任何消除段；KEEP 规则前置到营销/睡眠/收纳/AI 之前，可显式否决一切消除；全局暂停改为真正的「只记录不过滤」。
 - 营销短信移到暂停/KEEP/保护类别之后，剔除「账单/积分/到期」等服务类弱词与 106/95 号段直判，链接需推广词佐证，验证码前段无条件保护，银行/运营商服务短信不再误杀。
-- `SmsMarketingPolicy` / `NoticePolicy` 纯 Kotlin 无 Android 依赖，配套 JVM 单测；Room 导出 schema + 迁移测试 + GitHub Actions CI（test/lint/assembleRelease）。
+- `SmsMarketingPolicy` / `NoticePolicy` 纯 Kotlin 无 Android 依赖，配套 JVM 单测；Room 导出 schema + 迁移测试（仅编译验证）+ GitHub Actions CI（单测 / androidTest 编译 / assembleRelease；lint 有历史告警不阻断）。
 - 消除与恢复全部 `activeNotifications` 实查：取消失败写「消除失败」且不改判已收纳；恢复失败不再弹「已恢复」；标正常/撤销均按真实结果改库。
 - 监听重绑 disable 带 `DONT_KILL_APP` 并限频 1 小时；`instance` volatile、只清自己；连接后补扫；看门狗不再周期 toggle；appScope 异常处理器落诊断。
 - 历史页改 DAO 分页 + SQL 筛选/计数，导出分批流式写 CSV，不再整表进内存。
