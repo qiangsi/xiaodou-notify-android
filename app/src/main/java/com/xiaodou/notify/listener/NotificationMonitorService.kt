@@ -164,18 +164,35 @@ class NotificationMonitorService : NotificationListenerService() {
         )
 
         /**
-         * v1.7.26：账号授权 / 登录确认 / 安全验证类重要通知。
-         * GitHub 授权、新设备登录确认一旦被收纳模式折叠，用户会直接错过账号安全操作，
-         * 必须穿透收纳模式、睡眠静默、规则与 AI，正常响铃提醒。
+         * v1.7.26 / v1.7.30：账号授权 / 登录确认 / 安全验证类重要通知。
+         * GitHub、GitLab、Google 服务授权、新设备登录确认一旦被收纳模式折叠，
+         * 用户会直接错过账号安全操作，必须穿透收纳模式、睡眠静默、营销短信收纳、规则与 AI，
+         * 正常响铃提醒。
          */
         private val AUTH_HINT = listOf(
             "授权登录", "账号授权", "账户授权", "设备授权", "授权确认", "确认授权",
             "授权访问", "允许此设备", "登录确认", "确认登录", "登录验证", "登录申请",
             "异地登录", "新设备登录", "账号安全", "账户安全", "安全验证", "二次验证",
             "两步验证", "身份验证", "授权码", "登录码", "passkey", "authorize",
-            "authorization", "sign in", "log in", "login approval", "2fa", "two-factor"
+            "authorization", "sign in", "log in", "login approval", "2fa", "two-factor",
+            // v1.7.30：Google 服务授权 / 账号安全（中英常见措辞）
+            "服务授权", "应用授权", "google 授权", "google授权", "授权 google",
+            "google 账号", "google账号", "google 安全", "google account",
+            "sign in with google", "access your google", "allow access",
+            "verify it's you", "grant permission", "permission requested",
+            "accounts.google.com"
         )
-        private val AUTH_PACKAGES = setOf("com.github.android", "com.gitlab.android")
+        private val AUTH_PACKAGES = setOf(
+            "com.github.android", "com.gitlab.android",
+            // v1.7.30：Google 服务授权常见来源
+            "com.google.android.gms", "com.google.android.gm", "com.android.vending",
+            "com.google.android.apps.authenticator2", "com.google.android.apps.restore"
+        )
+        private val AUTH_WORD = listOf(
+            "授权", "登录", "验证", "安全", "允许", "确认",
+            "authorize", "authorization", "sign in", "permission", "access",
+            "security", "verify", "device", "code"
+        )
 
         /** 强营销词：验证码短信里出现这些词才允许被判营销，避免误杀 106 通道验证码 */
         private val SMS_STRONG_MARKETING_HINT = listOf(
@@ -189,14 +206,17 @@ class NotificationMonitorService : NotificationListenerService() {
             "流量包", "续订", "免费试用", "优惠券", "代金券", "域名", "礼包"
         )
 
-        /** v1.7.26：重要账号/授权通知判定（只做关键词匹配，不依赖任何模型训练） */
+        /** v1.7.26 / v1.7.30：重要账号/授权通知判定（只做关键词匹配，不依赖任何模型训练） */
         fun isAuthNotice(pkg: String, title: String, text: String): Boolean {
             val all = "$title $text"
             if (AUTH_HINT.any { all.contains(it, ignoreCase = true) }) return true
-            if (pkg in AUTH_PACKAGES && listOf(
-                    "授权", "登录", "验证", "安全", "允许", "确认",
-                    "authorize", "sign in", "device", "code"
-                ).any { all.contains(it, ignoreCase = true) }) return true
+            if (pkg in AUTH_PACKAGES && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
+            // Google 服务授权兜底识别：任意 Google 系包名 + 授权词，
+            // 或任意来源文本同时出现「google」与授权/登录/安全词（如 Google 授权邮件/网页通知）。
+            val googlePkg = pkg.startsWith("com.google.") || pkg == "com.android.vending"
+            if (googlePkg && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
+            if (all.contains("google", ignoreCase = true) &&
+                AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
             return false
         }
 
@@ -222,6 +242,8 @@ class NotificationMonitorService : NotificationListenerService() {
             val sub = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
             val info = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty()
             val all = "$sender $body $sub $info"
+            // v1.7.30：授权/账号安全类短信优先豁免，避免「accounts.google.com 授权链接」被当作含网址营销短信收纳
+            if (isAuthNotice("", all, "")) return null
             val combinedForCode = "$sender $body"
             val isCode = CODE_HINT.any { combinedForCode.contains(it, ignoreCase = true) } &&
                 CODE_PATTERN.containsMatchIn(combinedForCode)
