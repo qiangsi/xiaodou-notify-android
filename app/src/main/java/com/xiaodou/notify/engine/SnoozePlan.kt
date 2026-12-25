@@ -32,4 +32,11 @@ object SnoozePlan {
         serialize(parse(raw).filter { it.id != id })
 
     fun find(raw: String?, id: Long): Entry? = parse(raw).firstOrNull { it.id == id }
+
+    /**
+     * v1.7.37：AlarmManager 闹钟的 PendingIntent requestCode，直接用完整通知 id。
+     * 旧写法 `REQUEST_BASE + (id and 0xFFFF)` 在 id 超过 65535 后撞号：后登记的闹钟把先登记的
+     * PendingIntent 覆盖掉，先到点的提醒就丢了。
+     */
+    fun requestCode(id: Long): Int = id.toInt()
 }

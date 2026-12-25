@@ -264,6 +264,20 @@ class NotificationMonitorService : NotificationListenerService() {
             return titleTextOf(a) == titleTextOf(b)
         }
 
+        /**
+         * v1.7.37：库中已有记录与本次通知内容是否一致（解密后比较标题/正文）。
+         * 解密失败（DECRYPT_FAIL 占位或异常）一律按「不一致」处理：宁可更新并重走过滤，
+         * 也不把已经换了内容的新通知当成重复回调跳过。
+         */
+        fun storedContentEquals(row: NotificationEntity, title: String, text: String): Boolean {
+            return try {
+                DedupePolicy.contentEquals(
+                    CryptoHelper.decrypt(row.titleEnc), CryptoHelper.decrypt(row.textEnc), title, text
+                )
+            } catch (e: Exception) {
+                false
+            }
+        }
         /** v1.7.20：滚动清理节流——避免每条通知都让 Room invalidate 整张 notifications 表 */
         @Volatile
         private var lastCleanupAt = 0L
@@ -315,8 +329,13 @@ class NotificationMonitorService : NotificationListenerService() {
                 }
                 candidates.take(200).forEach { sbn ->
                     val exists = try {
-                        dao.findIdByKeyAndPostTime(sbn.key, sbn.postTime) != null ||
-                            dao.findIdByPackageAndPostTime(sbn.packageName, sbn.postTime) != null
+                        val sameId = dao.findIdByKeyAndPostTime(sbn.key, sbn.postTime)
+                        if (sameId != null) {
+                            // v1.7.37：同 key+同 postTime 也要内容一致才算已补录；内容变了走更新重录
+                            val row = dao.getById(sameId)
+                            val (t, x) = titleTextOf(sbn)
+                            row != null && storedContentEquals(row, t, x)
+                        } else dao.findIdByPackageAndPostTime(sbn.packageName, sbn.postTime) != null
                     } catch (e: Exception) { false }
                     if (!exists) onNotificationPosted(sbn, recordOnly = true)
                 }
@@ -417,15 +436,22 @@ class NotificationMonitorService : NotificationListenerService() {
             val dao = app.database.notificationDao()
             // v1.7.36：只对「同 key + 同 postTime」去重（同一条通知的重复回调）；
             // 同 key 但 postTime 变化 → 原地更新旧记录并重新走过滤，复用固定通知 id 的 App 不再被历史记录永久吞掉。
+            // v1.7.37：同 key+同 postTime 但内容已变（App 原地刷新通知）→ 同样更新并重过滤，不能当重复回调跳过。
             val samePostId = try { dao.findIdByKeyAndPostTime(sbn.key, postTime) } catch (e: Exception) { null }
+            val samePostRow = if (samePostId != null) {
+                try { dao.getById(samePostId) } catch (e: Exception) { null }
+            } else null
             val sameKeyRow = if (samePostId == null) {
                 try { dao.findLatestByKey(sbn.key) } catch (e: Exception) { null }
             } else null
+            val prevRow = samePostRow ?: sameKeyRow
+            val sameKeySamePostTime = samePostId != null && samePostRow != null
+            val sameContent = samePostRow != null && storedContentEquals(samePostRow, finalTitle, finalText)
             var saved: NotificationEntity = entity
-            when (DedupePolicy.decide(samePostId != null, sameKeyRow != null)) {
+            when (DedupePolicy.decide(sameKeySamePostTime, sameContent, prevRow != null)) {
                 DedupePolicy.Action.SKIP_DUPLICATE -> return@launch
                 DedupePolicy.Action.UPDATE_EXISTING -> {
-                    val prev = sameKeyRow!!
+                    val prev = prevRow!!
                     // 迟到的旧回调（postTime 早于库中版本）直接丢弃，不得用旧内容覆盖新版本
                     if (prev.timestamp > postTime) return@launch
                     // 原地覆盖：保留 id，清掉上一次的结果/标注/移除原因，随后重新走完整过滤流水线

@@ -24,7 +24,6 @@ object SnoozeScheduler {
     private const val KEY_PENDING = "pending"
     private const val ACTION_SNOOZE = "com.xiaodou.notify.action.SNOOZE"
     private const val EXTRA_ID = "id"
-    private const val REQUEST_BASE = 0x5100
 
     private fun sp(context: Context) =
         context.applicationContext.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
@@ -33,11 +32,18 @@ object SnoozeScheduler {
 
     fun pending(context: Context): List<SnoozePlan.Entry> = SnoozePlan.parse(pendingRaw(context))
 
-    /** 登记一条推迟提醒并下发系统闹钟；返回 dueAt */
+    /**
+     * 登记一条推迟提醒并下发系统闹钟；返回 dueAt。
+     * v1.7.37：改用同步 commit() 落盘——apply() 是异步写，登记后进程立刻被杀条目可能没写进去，
+     * 闹钟到点查不到条目，提醒就丢了。落盘失败写诊断与日志，不静默。
+     */
     fun schedule(context: Context, id: Long, minutes: Int): Long {
         val dueAt = System.currentTimeMillis() + minutes * 60_000L
         val raw = SnoozePlan.upsert(pendingRaw(context), id, dueAt)
-        sp(context).edit().putString(KEY_PENDING, raw).apply()
+        if (!sp(context).edit().putString(KEY_PENDING, raw).commit()) {
+            DiagnosticProbe.onBackgroundError("推迟提醒登记落盘失败 id=$id")
+            android.util.Log.w("XiaodouSnooze", "snooze commit failed id=$id")
+        }
         setAlarm(context, id, dueAt)
         return dueAt
     }
@@ -54,7 +60,7 @@ object SnoozeScheduler {
         }
         return PendingIntent.getBroadcast(
             context.applicationContext,
-            REQUEST_BASE + (id and 0xFFFF).toInt(),
+            SnoozePlan.requestCode(id),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -85,8 +91,12 @@ object SnoozeScheduler {
     suspend fun fire(context: Context, id: Long) {
         val raw = pendingRaw(context)
         val entry = SnoozePlan.find(raw, id)
-        sp(context).edit().putString(KEY_PENDING, SnoozePlan.remove(raw, id)).apply()
-        if (entry == null) return
+        sp(context).edit().putString(KEY_PENDING, SnoozePlan.remove(raw, id)).commit()
+        if (entry == null) {
+            // v1.7.37：闹钟响了却查不到登记条目（已消费/登记未落盘），写诊断，不静默返回
+            DiagnosticProbe.onBackgroundError("推迟提醒触发时未找到登记条目 id=$id")
+            return
+        }
         val app = context.applicationContext as? XiaodouApp ?: return
         try {
             val entity = app.database.notificationDao().getById(id)

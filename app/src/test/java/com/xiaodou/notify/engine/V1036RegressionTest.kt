@@ -12,16 +12,16 @@ class V1036RegressionTest {
     fun dedupeOnlyWhenKeyAndPostTimeBothMatch() {
         assertEquals(
             DedupePolicy.Action.SKIP_DUPLICATE,
-            DedupePolicy.decide(sameKeySamePostTime = true, sameKeyExists = true)
+            DedupePolicy.decide(sameKeySamePostTime = true, sameContent = true, sameKeyExists = true)
         )
         // 同 key、postTime 变化：必须更新旧记录并重新过滤，不能跳过（v1.7.35 回归）
         assertEquals(
             DedupePolicy.Action.UPDATE_EXISTING,
-            DedupePolicy.decide(sameKeySamePostTime = false, sameKeyExists = true)
+            DedupePolicy.decide(sameKeySamePostTime = false, sameContent = false, sameKeyExists = true)
         )
         assertEquals(
             DedupePolicy.Action.INSERT_NEW,
-            DedupePolicy.decide(sameKeySamePostTime = false, sameKeyExists = false)
+            DedupePolicy.decide(sameKeySamePostTime = false, sameContent = false, sameKeyExists = false)
         )
     }
 
