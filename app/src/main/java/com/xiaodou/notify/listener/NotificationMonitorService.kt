@@ -109,23 +109,31 @@ class NotificationMonitorService : NotificationListenerService() {
          * 强制重连（诊断页/看门狗用）：requestRebind 在部分 ROM 上对「假连接」无效，
          * 通过 disable→enable 组件强制系统重新走一遍绑定流程。这是国产 ROM 上最有效的手段。
          */
-        fun forceRebind(context: Context): Boolean {
+        /**
+         * v1.7.33：manual=true 为用户在诊断页手动点击，跳过自动限频与失败封禁并重置计数，
+         * 否则连续失败 3 次会永久锁死、连手动入口也被挡。
+         */
+        fun forceRebind(context: Context, manual: Boolean = false): Boolean {
             val app = context.applicationContext as? XiaodouApp ?: return false
             val prefs = app.prefs
             val now = System.currentTimeMillis()
-            // v1.7.32：持久化限频（1 小时 1 次）+ 连续失败 3 次停止，避免看门狗周期杀进程
-            if (prefs.forceRebindFailCount >= 3) {
-                DiagnosticProbe.onRebindSkipped("连续失败 ${prefs.forceRebindFailCount} 次，已暂停自动重绑")
-                return false
+            if (!manual) {
+                if (prefs.forceRebindFailCount >= 3) {
+                    DiagnosticProbe.onRebindSkipped("连续失败 ${prefs.forceRebindFailCount} 次，自动重绑暂停（可在诊断页手动重绑）")
+                    return false
+                }
+                if (now - prefs.lastForceRebindAt < 3_600_000L) return false
+            } else {
+                prefs.forceRebindFailCount = 0
+                DiagnosticProbe.onRebindSkipped("手动重绑：已覆盖自动限频与失败封禁")
             }
-            if (now - prefs.lastForceRebindAt < 3_600_000L) return false
             prefs.lastForceRebindAt = now
-            prefs.forceRebindFailCount += 1
+            if (!manual) prefs.forceRebindFailCount += 1
             val cn = ComponentName(context.applicationContext, NotificationMonitorService::class.java)
             return try {
                 val pm = context.applicationContext.packageManager
                 val flags = android.content.pm.PackageManager.DONT_KILL_APP
-                // 两步都带 DONT_KILL_APP：进程在 disable→enable 之间被杀也不会永久禁用监听组件
+                // 两步都带 DONT_KILL_APP：避免切换瞬间进程被杀；disabled 是持久状态，只能靠本次 enable 恢复
                 pm.setComponentEnabledSetting(
                     cn, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, flags
                 )
@@ -229,18 +237,21 @@ class NotificationMonitorService : NotificationListenerService() {
             app.prefs.listenerDisconnectedAt = 0L
             app.prefs.listenerConnectedAt = System.currentTimeMillis()
             if (app.prefs.firstRunAt == 0L) app.prefs.firstRunAt = System.currentTimeMillis()
-            // v1.7.32：连接后补扫 activeNotifications，补录断连期漏记的通知（按 sysKey 去重）
+            // v1.7.33：补扫只补录、不过滤。断连期用户留在栏里的通知属于已见内容，
+            // 走完整流水线会被收纳模式/营销/AI 消除，等于一连上就替用户清通知栏。
             app.appScope.launch {
                 val active = try { activeNotifications } catch (e: Exception) { null } ?: return@launch
                 val dao = app.database.notificationDao()
-                active.filter { it.packageName != applicationContext.packageName }
-                    .take(60)
-                    .forEach { sbn ->
-                        val exists = try {
-                            dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).isNotEmpty()
-                        } catch (e: Exception) { false }
-                        if (!exists) onNotificationPosted(sbn)
-                    }
+                val candidates = active.filter { it.packageName != applicationContext.packageName }
+                if (candidates.size > 200) {
+                    DiagnosticProbe.onBackgroundError("补扫仅补录最新 200 条，其余 ${candidates.size - 200} 条跳过")
+                }
+                candidates.take(200).forEach { sbn ->
+                    val exists = try {
+                        dao.findIdForRemoved(sbn.key, sbn.packageName, sbn.postTime).isNotEmpty()
+                    } catch (e: Exception) { false }
+                    if (!exists) onNotificationPosted(sbn, recordOnly = true)
+                }
             }
         }
         KeepAliveService.start(applicationContext)
@@ -263,6 +274,11 @@ class NotificationMonitorService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        onNotificationPosted(sbn, false)
+    }
+
+    /** recordOnly=true：断连期补扫专用，只加密落库、不过滤、不消除用户栏里的通知 */
+    private fun onNotificationPosted(sbn: StatusBarNotification, recordOnly: Boolean) {
         // v1.4.1 诊断探针：必须在「忽略自身通知」之前旁听，否则自测通知会被丢弃。
         // 只记录状态、不改通知正文、不影响任何后续处理链路。
         try { DiagnosticProbe.onNotificationSeen(applicationContext, sbn) } catch (e: Exception) { }
@@ -334,6 +350,10 @@ class NotificationMonitorService : NotificationListenerService() {
             }
             DiagnosticProbe.onRecorded()
             var saved = entity.copy(id = id)
+            if (recordOnly) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "断连期补录（只记录不过滤）"))
+                return@launch
+            }
             // FR-E4：通知落库后主动刷新桌面小部件统计
             try { XiaodouWidgetProvider.refreshAll(applicationContext) } catch (e: Exception) { }
 

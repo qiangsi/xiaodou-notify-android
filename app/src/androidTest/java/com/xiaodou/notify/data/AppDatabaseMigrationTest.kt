@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
 import java.io.File
 
 /** v1.0.32：Room 迁移回归测试（v1→v2），需 ./gradlew connectedAndroidTest 执行。 */
@@ -53,7 +54,7 @@ class AppDatabaseMigrationTest {
             .addMigrations(AppDatabase.MIGRATION_1_2)
             .build()
         try {
-            assertEquals(1, db.notificationDao().countAll())
+            assertEquals(1, runBlocking { db.notificationDao().countAll() })
             val cols = db.query("PRAGMA table_info(notifications)", null)
             cols.use { c ->
                 val names = mutableSetOf<String>()

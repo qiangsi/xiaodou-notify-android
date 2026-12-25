@@ -1,37 +1,39 @@
 package com.xiaodou.notify.engine
 
 /**
- * v1.7.32 营销短信判定（从 NotificationMonitorService 抽出，纯 Kotlin 可单测）。
+ * v1.7.33 营销短信判定（纯 Kotlin 可单测）。
  *
- * 设计原则（修复 P0-4 误杀银行/运营商服务短信）：
- * 1) 验证码在正文前 60 字内出现上下文 + 4~8 位独立 token，无条件保护；
- * 2) 授权/账号安全短信优先豁免；
- * 3) 106/95 企业号段或企业长号只是「企业通道」证据，不再单独判营销；
- * 4) 明确的推广/促销强词才可直接判营销；「账单/积分/到期/服务通知/产品/注册/开通/升级」
- *    等服务类词已从词表剔除，避免误杀【招商银行】账单、【中国移动】积分到期；
- * 5) 短链直接判营销；普通网址需配合企业签名或推广口径才判；
- * 6) 企业签名【xxx】+ 明确推广口径才判营销（七牛云云存储/免费试用/优惠券等仍会命中）。
+ * 修复验收报告 P0-4 残留：
+ *  1) 验证码不再限定前 60 字，正文任意位置出现验证码上下文 + 独立码一律保护；
+ *  2) 删掉「营销短信写账号安全整体逃逸」的宽松 auth 豁免（auth 已限定可信包名）；
+ *  3) 强词分 DIRECT / SOFT 两级，单个弱词（免费/活动/领取/流量包/续订等）不再直判营销，
+ *     【银行】免费提醒、【移动】流量包订购成功 不再误杀；
+ *  4) 服务/交易结果语境（成功/账单/积分/余量/到期提醒等）直接按普通短信处理；
+ *  5) 短链正则只列已知短链服务，删掉任意 [a-z0-9]{2,6}\\.cn/ 通配直判。
  */
 object SmsMarketingPolicy {
 
-    /** 明确推广/促销词：命中即判营销（已剔除服务类弱词） */
-    private val STRONG = listOf(
-        "退订", "拒收", "回复TD", "回复退订", "点击链接", "免费领取", "恭喜您获得",
-        "中奖", "限时抢购", "秒杀", "抢购", "特价", "优惠", "促销", "推广", "广告",
-        "营销", "返现", "返利", "贷款", "博彩", "彩票", "折扣", "特惠", "钜惠",
-        "满减", "立减", "优惠券", "代金券", "优惠码", "折扣码", "礼包", "豪礼",
-        "免费", "领取", "赠送", "试用", "尊享", "专享", "低至", "最低", "限时",
-        "活动", "订购", "立即购买", "马上抢", "抽奖", "分期", "免息", "邀请码",
-        "额度提升", "借款", "云存储", "对象存储", "云服务器", "云主机", "CDN",
-        "存储包", "资源包", "流量包", "免费试用", "续订"
+    /** 明确营销动作词：单个命中即可判营销 */
+    private val DIRECT = listOf(
+        "退订", "拒收", "回复TD", "回复退订", "回T退订", "点击链接", "免费领取", "恭喜您获得",
+        "中奖", "限时抢购", "秒杀", "抢购", "优惠券", "代金券", "优惠码", "折扣码",
+        "礼包", "豪礼", "立即购买", "马上抢", "抽奖", "返现", "返利", "邀请码",
+        "贷款", "博彩", "彩票", "免息", "额度提升", "借款"
     )
 
-    /** 企业签名 + 这些口径才判营销（避免「套餐余量」「积分到期」「账单提醒」被误杀） */
-    private val SIGNATURE_PROMO = listOf(
-        "云存储", "对象存储", "云服务器", "云主机", "CDN", "存储包", "资源包",
-        "流量包", "免费试用", "试用版", "优惠券", "代金券", "续订",
-        "套餐优惠", "充值优惠", "积分兑换", "升级包", "推广", "促销", "赠送",
-        "免费领取", "限时活动", "特惠", "满减", "立减", "抽奖"
+    /** 弱推广词：必须与第二条独立证据组合才判营销 */
+    private val SOFT = listOf(
+        "免费", "领取", "赠送", "试用", "尊享", "专享", "低至", "最低", "限时", "活动",
+        "订购", "续订", "流量包", "云存储", "对象存储", "云服务器", "云主机", "CDN",
+        "存储包", "资源包", "特价", "优惠", "折扣", "特惠", "钜惠", "满减", "立减",
+        "推广", "促销", "广告", "营销"
+    )
+
+    /** 服务/交易结果语境：出现即不按营销处理（除非已命中明确营销动作词） */
+    private val SERVICE_RESULT = listOf(
+        "成功", "已生效", "已开通", "已订购", "余量", "余额", "账单", "积分", "到期提醒",
+        "交易", "扣款", "入账", "还款", "详询", "客服", "请勿泄露", "查收", "请查收",
+        "通知", "查询", "失败", "已取消", "已退订", "提醒", "验证码"
     )
 
     private val CODE_HINT = listOf(
@@ -42,8 +44,9 @@ object SmsMarketingPolicy {
         "(?<![A-Za-z0-9])([A-Z0-9]{4,8}|\\d{4,8})(?![A-Za-z0-9])",
         RegexOption.IGNORE_CASE
     )
+    /** v1.7.33：仅已知短链服务，不再用任意 .cn 域名通配直判 */
     private val SHORT_LINK = Regex(
-        "(?:t\\.cn|dwz\\.cn|url\\.cn|s\\.id|vb\\.cn|bit\\.ly|tinyurl\\.com)/|[a-z0-9]{2,6}\\.cn/",
+        "(?:t\\.cn|dwz\\.cn|url\\.cn|s\\.id|vb\\.cn|bit\\.ly|tinyurl\\.com|goo\\.gl|is\\.gd|suo\\.im|m\\.tb\\.cn|tb\\.cn)/[A-Za-z0-9]{3,}",
         RegexOption.IGNORE_CASE
     )
     private val ANY_LINK = Regex("https?://|www\\.", RegexOption.IGNORE_CASE)
@@ -52,30 +55,29 @@ object SmsMarketingPolicy {
     /**
      * 返回命中的营销原因标签；null = 普通短信（正常提醒）。
      * @param sender 发件人号码或名称（title）
-     * @param body 短信正文
-     * @param sub 通知 subText（常为号码）
-     * @param info 通知 infoText
      */
     fun reason(sender: String, body: String, sub: String = "", info: String = ""): String? {
         val all = "$sender $body $sub $info"
-        if (NoticePolicy.isAuthNotice("", all, "")) return null
 
-        // 验证码在前 60 字内即无条件保护，不受强营销词影响
-        val head = body.take(60)
-        if (CODE_HINT.any { head.contains(it, ignoreCase = true) } &&
-            CODE_PATTERN.containsMatchIn(head)) return null
+        // 1) 验证码无条件保护：正文任意位置出现验证码上下文 + 独立 token
+        if (CODE_HINT.any { body.contains(it, ignoreCase = true) } &&
+            CODE_PATTERN.containsMatchIn(body)) return null
 
-        val strong = STRONG.firstOrNull { all.contains(it, ignoreCase = true) }
-        if (strong != null) return "强营销词"
+        // 2) 明确营销动作词
+        val direct = DIRECT.firstOrNull { all.contains(it, ignoreCase = true) }
+        if (direct != null) return "强营销词:$direct"
 
+        // 3) 服务/交易结果语境一律不按营销处理，防误杀银行/运营商服务短信
+        if (SERVICE_RESULT.any { all.contains(it, ignoreCase = true) }) return null
+
+        // 4) 已知短链服务（推广链接）
         if (SHORT_LINK.containsMatchIn(all)) return "短链/推广链接"
+
+        // 5) 弱推广词需组合证据：>=2 个弱词，或 1 个弱词 + 企业签名/链接
+        val soft = SOFT.count { all.contains(it, ignoreCase = true) }
         val hasSignature = ENTERPRISE_SIGNATURE.containsMatchIn(all)
-        if (ANY_LINK.containsMatchIn(all) && (hasSignature || SIGNATURE_PROMO.any { all.contains(it, ignoreCase = true) })) {
-            return "链接+推广口径"
-        }
-        if (hasSignature) {
-            val promo = SIGNATURE_PROMO.firstOrNull { all.contains(it, ignoreCase = true) }
-            if (promo != null) return "企业签名+推广口径"
+        if (soft >= 2 || (soft >= 1 && (hasSignature || ANY_LINK.containsMatchIn(all)))) {
+            return "推广口径组合"
         }
         return null
     }

@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.32**（versionCode 33）· 判定优先级统一、消除/恢复实查、应用锁与隐私加固 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.33**（versionCode 34）· 验收返工：加密回迁安全、CI 真绿、判定收紧 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,20 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=33
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=34
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.33 · 验收返工：加密回迁不再毁数据、CI 真绿、判定收紧（2026-12-25）
+- 重写 Keystore 降级密文回迁：按 id 游标分批、解密失败跳过不写回、复查库中 FB 行归零才清除待回迁状态；待回迁状态持久化到 SP（重启不再「永不回迁 + 假告知」）；兜底密钥永不删除，收纳盒/恢复令牌等库外旧密文不会变砖。
+- CI 补齐单测/androidTest 依赖与 `room.schemaLocation`，新增 `assembleAndroidTest` 编译门禁；迁移测试 `countAll()` 用 `runBlocking` 包装，README 的「迁移测试 + CI」声称现在成立。
+- 监听重绑：自动连续失败 3 次只暂停自动重绑，诊断页手动点可覆盖限频与封禁并重置计数，失败有明确提示；连接后补扫改为只补录不过滤，不再消除断连期用户留在栏里的通知，截断上限明示。
+- 消除实查读不到 `activeNotifications`（异常 / 实例为空 / 返回 null）一律按「无法确认=失败」，不再写「已收纳」假成功；原通知仍在栏时不再谎称有原点击意图。
+- 营销短信：强词分明确动作词 / 弱推广词两级，单个弱词（免费、活动、领取、流量包、续订等）不再直判营销，服务/交易结果语境直接放行；验证码正文任意位置保护；短链只认已知短链服务，删掉任意 `.cn/` 通配直判；「账号安全」不再整体逃逸。
+- `auth` 判定限定可信包名（GitHub / Google / 系统商店 / 主流账号服务），任意 App 文案无法伪造重要类别；配套 8 个 JVM 单测。
+- 无成就轻量版，静音铁律不变。versionCode 34，可覆盖安装，数据不丢。
 
 ### v1.0.32 · 判定优先级统一、消除/恢复实查、应用锁与隐私加固（2026-12-25）
 - 抽取全局 `NoticePolicy` 豁免表：`code/auth/call/media/ongoing` 永不进入任何消除段；KEEP 规则前置到营销/睡眠/收纳/AI 之前，可显式否决一切消除；全局暂停改为真正的「只记录不过滤」。

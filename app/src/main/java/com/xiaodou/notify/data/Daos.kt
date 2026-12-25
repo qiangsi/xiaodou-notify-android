@@ -67,9 +67,13 @@ interface NotificationDao {
     @Query("SELECT * FROM notifications WHERE id IN (:ids) ORDER BY timestamp DESC")
     suspend fun byIds(ids: List<Long>): List<NotificationEntity>
 
-    /** v1.7.32：Keystore 恢复后分批回迁降级密文（FB: 前缀） */
-    @Query("SELECT * FROM notifications WHERE titleEnc LIKE 'FB:%' OR textEnc LIKE 'FB:%' OR bigTextEnc LIKE 'FB:%' ORDER BY id ASC LIMIT :limit OFFSET :offset")
-    suspend fun queryFallbackEncrypted(limit: Int, offset: Int): List<NotificationEntity>
+    /** v1.7.33：Keystore 恢复后按 id 游标分批回迁降级密文，边改边翻页不会漏行 */
+    @Query("SELECT * FROM notifications WHERE (titleEnc LIKE 'FB:%' OR textEnc LIKE 'FB:%' OR bigTextEnc LIKE 'FB:%') AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun queryFallbackEncryptedAfter(afterId: Long, limit: Int): List<NotificationEntity>
+
+    /** 库中仍存在的降级密文行数：回迁状态判定与收尾复核的唯一依据 */
+    @Query("SELECT COUNT(*) FROM notifications WHERE titleEnc LIKE 'FB:%' OR textEnc LIKE 'FB:%' OR bigTextEnc LIKE 'FB:%'")
+    suspend fun countFallbackEncrypted(): Int
 
     @Query("SELECT * FROM notifications WHERE id = :id")
     suspend fun getById(id: Long): NotificationEntity?

@@ -1,12 +1,12 @@
 package com.xiaodou.notify.engine
 
 /**
- * v1.7.32 全局通知优先级 / 豁免表。
+ * v1.7.33 全局通知优先级 / 豁免表。
  *
- * 所有会「消除原通知」的环节（营销短信、睡眠静默、收纳模式、智能静音、规则 DISMISS/MUTE、
- * AI 骚扰判定）必须统一查询 [isProtected]，绝不允许绕过本表误杀验证码、账号授权、
- * 来电、媒体播放或常驻通知；只有显式 KEEP 规则与用户白名单可以早于本表放行。
+ * 所有会「消除原通知」的环节必须统一查询 [isProtected]，绝不允许绕过本表误杀验证码、
+ * 账号授权、来电、媒体播放或常驻通知；只有显式 KEEP 规则与用户白名单可以早于本表放行。
  *
+ * v1.7.33：auth 判定限定可信包名，杜绝任意 App 用「账号安全/授权登录」文案伪造重要类别。
  * 纯 Kotlin 无 Android 依赖，便于 JVM 单测覆盖。
  */
 object NoticePolicy {
@@ -23,7 +23,23 @@ object NoticePolicy {
     fun mayDismiss(category: String?, action: String): Boolean =
         action != com.xiaodou.notify.data.Actions.KEEP && !isProtected(category)
 
-    /** 账号授权 / 登录确认 / 安全验证类重要通知关键词（与来源包名双条件或强措辞命中） */
+    /** 可信授权来源：GitHub / Google / 系统商店 / 主流账号服务 */
+    val AUTH_PACKAGES = setOf(
+        "com.github.android", "com.gitlab.android",
+        "com.google.android.gms", "com.google.android.gm", "com.android.vending",
+        "com.google.android.apps.authenticator2", "com.google.android.apps.restore",
+        "com.microsoft.office.outlook", "com.microsoft.office.officehub",
+        "com.dropbox.android", "com.twitter.android", "com.linkedin.android"
+    )
+
+    private val AUTH_PREFIXES = listOf(
+        "com.google.", "com.github.", "com.gitlab.", "com.microsoft.", "com.android.vending"
+    )
+
+    fun isTrustedAuthPackage(pkg: String): Boolean =
+        pkg in AUTH_PACKAGES || AUTH_PREFIXES.any { pkg.startsWith(it) }
+
+    /** 重要账号/授权通知关键词（仅在可信包名下生效） */
     val AUTH_HINT = listOf(
         "授权登录", "账号授权", "账户授权", "设备授权", "授权确认", "确认授权",
         "授权访问", "允许此设备", "登录确认", "确认登录", "登录验证", "登录申请",
@@ -37,27 +53,21 @@ object NoticePolicy {
         "accounts.google.com"
     )
 
-    val AUTH_PACKAGES = setOf(
-        "com.github.android", "com.gitlab.android",
-        "com.google.android.gms", "com.google.android.gm", "com.android.vending",
-        "com.google.android.apps.authenticator2", "com.google.android.apps.restore"
-    )
-
+    /** 兜底弱措辞：只在可信包名下与 AUTH_HINT 并列使用 */
     val AUTH_WORD = listOf(
         "授权", "登录", "验证", "安全", "允许", "确认",
-        "authorize", "authorization", "sign in", "permission", "access",
-        "security", "verify", "device", "code"
+        "authorize", "authorization", "sign in", "permission",
+        "security", "verify", "2fa", "two-factor"
     )
 
-    /** v1.7.32：重要账号/授权通知判定（纯字符串，可单测） */
+    /**
+     * v1.7.33：只有可信来源的授权通知才升级为 auth。
+     * 旧实现任意 App 只要文案命中「账号安全/授权登录/含 google」即可伪造保护类别。
+     */
     fun isAuthNotice(pkg: String, title: String, text: String): Boolean {
+        if (!isTrustedAuthPackage(pkg)) return false
         val all = "$title $text"
-        if (AUTH_HINT.any { all.contains(it, ignoreCase = true) }) return true
-        if (pkg in AUTH_PACKAGES && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-        val googlePkg = pkg.startsWith("com.google.") || pkg == "com.android.vending"
-        if (googlePkg && AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-        if (all.contains("google", ignoreCase = true) &&
-            AUTH_WORD.any { all.contains(it, ignoreCase = true) }) return true
-        return false
+        return AUTH_HINT.any { all.contains(it, ignoreCase = true) } ||
+            AUTH_WORD.any { all.contains(it, ignoreCase = true) }
     }
 }

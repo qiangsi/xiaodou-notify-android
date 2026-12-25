@@ -47,8 +47,12 @@ class DiagnosticActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_run_probe).setOnClickListener { runSelfProbe() }
         btnWatch.setOnClickListener { toggleSession() }
         findViewById<View>(R.id.btn_force_rebind).setOnClickListener {
-            NotificationMonitorService.forceRebind(this)
-            Toast.makeText(this, R.string.diag_force_rebind_done, Toast.LENGTH_LONG).show()
+            val ok = NotificationMonitorService.forceRebind(this, manual = true)
+            Toast.makeText(
+                this,
+                if (ok) R.string.diag_force_rebind_done else R.string.diag_force_rebind_fail,
+                Toast.LENGTH_LONG
+            ).show()
             refresh()
         }
         findViewById<View>(R.id.btn_refresh).setOnClickListener { refresh() }

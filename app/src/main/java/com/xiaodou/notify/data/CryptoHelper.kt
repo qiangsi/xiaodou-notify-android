@@ -25,27 +25,24 @@ object CryptoHelper {
     private const val IV_LEN = 12
     private const val TAG_BITS = 128
 
-    /** v1.7.25：Keystore 彻底不可用时的最后兜底密钥（应用私有 SP，仍为 AES-GCM 密文落库，绝不明文） */
     private const val FALLBACK_PREFS = "xiaodou_crypto_fb"
     private const val FALLBACK_KEY = "fb_aes_key"
     private const val FB_PREFIX = "FB:"
 
-    /**
-     * v1.7.23：缓存 Keystore 密钥句柄。
-     * 旧实现每次 decrypt/encrypt 都走 KeyStore.getInstance + load(null) + getKey，
-     * 这是两次跨进程 Binder 调用。首次加载 5000 条历史 = 1 万次解密 = 1 万次
-     * Binder 往返，即使有明文缓存，冷启动后的第一次全量预解密也曾把主线程外
-     * 的 Default 线程池打满，间接拖慢滚动。SecretKey 只是 Keystore 里的不可导出
-     * 句柄，进程内缓存安全；并发下重复初始化无害（benign race），故用 volatile
-     * 而非 synchronized，避免把多线程解密串行化。
-     */
+    /** 解密失败占位符：仅用于展示，绝不允许被再次加密写回数据库（v1.7.33） */
+    const val DECRYPT_FAIL = "[内容已加密，当前无法解密]"
+
+    /** v1.7.33：待回迁状态持久化，避免内存计数重启清零导致「永不回迁 + 假告知」 */
+    private const val STATE_PREFS = "xiaodou_crypto_state"
+    private const val KEY_FB_PENDING = "fb_pending"
+
+    /** 进程内缓存 Keystore 句柄：避免每次解密都跨进程 Binder，句柄不可导出 */
     @Volatile
     private var cachedKey: SecretKey? = null
 
     @Volatile
     private var fallbackKeyCache: SecretKey? = null
 
-    /** 诊断用：Keystore 降级到兜底密钥的次数与最近一次错误 */
     @Volatile
     var fallbackCount: Int = 0
         private set
@@ -54,16 +51,23 @@ object CryptoHelper {
     var lastError: String = ""
         private set
 
-    /** v1.7.32：Keystore 恢复后自动回迁是否已完成 */
-    @Volatile
-    var fallbackMigrated: Boolean = false
-        private set
+    private fun stateSp(): android.content.SharedPreferences? = try {
+        XiaodouApp.instance.applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+    } catch (e: Exception) { null }
+
+    /** 设置页/诊断常驻状态：以持久化标记为准，进程重启后仍然准确 */
+    fun fallbackPending(): Boolean = try {
+        stateSp()?.getBoolean(KEY_FB_PENDING, false) ?: false
+    } catch (e: Exception) { false }
+
+    private fun setFallbackPending(pending: Boolean) {
+        try { stateSp()?.edit()?.putBoolean(KEY_FB_PENDING, pending)?.apply() } catch (e: Exception) { }
+    }
 
     private fun getOrCreateKey(): SecretKey {
         cachedKey?.let { return it }
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        // v1.7.32：严格区分「别名不存在」与「别名存在但读取失败」。
-        // 读取失败绝不能删别名/重建密钥，否则旧历史永久不可解。
+        // 严格区分「别名不存在」与「别名存在但读取失败」；读取失败绝不能删别名/重建密钥
         val key = if (!ks.containsAlias(ALIAS)) {
             val spec = KeyGenParameterSpec.Builder(
                 ALIAS,
@@ -88,12 +92,7 @@ object CryptoHelper {
         return key
     }
 
-    /**
-     * 仅当 Android Keystore 彻底不可用（句柄失效 → 重载 → 删除别名重建均失败）时启用。
-     * 密钥随机生成并保存在应用私有 SharedPreferences，数据库里仍是 AES-GCM 密文，
-     * 不落明文、不出设备；代价是安全等级低于硬件 Keystore，但换来「历史不断、拦截不瞎」。
-     * 密文统一加 FB: 前缀，以免与 Keystore 密文混淆。
-     */
+    /** Keystore 彻底不可用时的兜底密钥（应用私有 SP），密文统一加 FB: 前缀 */
     private fun getOrCreateFallbackKey(): SecretKey {
         fallbackKeyCache?.let { return it }
         val ctx = try { XiaodouApp.instance.applicationContext }
@@ -113,10 +112,7 @@ object CryptoHelper {
         return key
     }
 
-    /**
-     * 返回 Base64(IV + 密文)，降级密钥时加 FB: 前缀。
-     * 加密失败抛异常，由调用方拒绝落库，绝不以明文形式写入数据库（隐私红线 FR-P1）。
-     */
+    /** 返回 Base64(IV + 密文)；加密失败抛异常，由调用方拒绝落库，绝不落明文 */
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -124,14 +120,10 @@ object CryptoHelper {
         try {
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         } catch (e: Exception) {
-            // v1.7.24：密钥句柄失效自愈。系统升级/锁屏凭证变更后 Android Keystore
-            // 可能让已缓存的 SecretKey 句柄失效；先清缓存重载，仍失败则删除失效别名重建。
             cachedKey = null
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             } catch (e2: Exception) {
-                // v1.7.32：不再删 Keystore 别名重建——读取/使用失败时删除别名会让旧历史永久不可解。
-                // 清缓存重载一次仍失败则直接降级本地兜底密钥，并在诊断中显眼告警。
                 cachedKey = null
                 try {
                     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -139,6 +131,8 @@ object CryptoHelper {
                     fallbackCount++
                     lastError = "Keystore 不可用：${e3.javaClass.simpleName}"
                     android.util.Log.w("XiaodouCrypto", "keystore unavailable, fallback local key: ${e3.javaClass.simpleName}")
+                    // v1.7.33：持久化待回迁标记，重启后仍能触发回迁与显眼告知
+                    setFallbackPending(true)
                     try {
                         com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
                             "加密已降级本地兜底密钥（Keystore: ${e3.javaClass.simpleName}）"
@@ -158,14 +152,14 @@ object CryptoHelper {
         return if (useFallback) FB_PREFIX + encoded else encoded
     }
 
-    /** 兼容旧版本可能存在的 PLAIN: 明文数据；新数据绝不会产生该前缀 */
+    /** 兼容旧版本 PLAIN: 明文数据；新数据绝不会产生该前缀 */
     fun decrypt(cipherText: String): String {
         if (cipherText.isEmpty()) return ""
         if (cipherText.startsWith("PLAIN:")) return cipherText.removePrefix("PLAIN:")
         val isFallback = cipherText.startsWith(FB_PREFIX)
         return try {
             val raw = Base64.decode(cipherText.removePrefix(FB_PREFIX), Base64.NO_WRAP)
-            if (raw.size <= IV_LEN) return "[内容已加密，当前无法解密]"
+            if (raw.size <= IV_LEN) return DECRYPT_FAIL
             val iv = raw.copyOfRange(0, IV_LEN)
             val ct = raw.copyOfRange(IV_LEN, raw.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -173,54 +167,86 @@ object CryptoHelper {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
         } catch (e: Exception) {
-            "[内容已加密，当前无法解密]"
+            DECRYPT_FAIL
         }
     }
 
-    /** 设置页常驻状态：是否正使用降级密钥 */
-    val isFallbackActive: Boolean get() = fallbackCount > 0 && !fallbackMigrated
+    /** 设置页常驻状态：以持久化标记为准，不再用内存计数 */
+    val isFallbackActive: Boolean get() = fallbackPending()
 
     /**
-     * v1.7.32：Keystore 恢复后自动把 FB: 密文回迁到 Keystore 并删除兜底密钥。
-     * 仅当曾发生降级、且当前 Keystore 自检成功时执行；分批迁移，不阻塞启动。
+     * v1.7.33：Keystore 恢复后把 FB: 密文回迁到 Keystore 密文（v1.7.32 实现会毁数据，本版重写）。
+     *
+     * 安全约束：
+     *  1) 以库中真实 FB: 行数判定，不依赖内存计数（重启清零会永不回迁 + 假告知）；
+     *  2) 按 id 游标分批，绝不用 LIMIT/OFFSET 边改边翻页导致跳过整批；
+     *  3) 解密失败/拿到占位符一律跳过该行并原样保留，绝不把占位符加密写回；
+     *  4) 单条 update 异常被记录、不再无条件吞掉并推进完成状态；
+     *  5) 只有全部成功且复查库中 FB: 行归零才清除待回迁状态；
+     *  6) 兜底密钥【永不删除】——收纳盒、恢复令牌等库外 FB: 密文仍需它解密，删了就变砖。
      */
     fun migrateFallbackIfNeeded(app: XiaodouApp) {
-        if (fallbackCount == 0 || fallbackMigrated) return
-        val probe = try { encrypt("migrate-check-${System.currentTimeMillis()}") } catch (e: Exception) { return }
-        if (probe.startsWith(FB_PREFIX)) return
         app.appScope.launch {
+            val dao = app.database.notificationDao()
+            val fbRows = try { dao.countFallbackEncrypted() } catch (e: Exception) { -1 }
+            if (fbRows == 0) {
+                if (fallbackPending()) setFallbackPending(false)
+                return@launch
+            }
+            if (fbRows < 0) return@launch   // 查不动就什么都不做，绝不推进状态
+            // 自检：Keystore 真的可用才回迁
+            val probe = try { encrypt("migrate-check-${System.currentTimeMillis()}") }
+            catch (e: Exception) { return@launch }
+            if (probe.startsWith(FB_PREFIX)) return@launch
+
+            var failures = 0
+            var lastId = 0L
+            val chunk = 200
             try {
-                val dao = app.database.notificationDao()
-                var offset = 0
-                val chunk = 200
                 while (true) {
-                    val batch = dao.queryFallbackEncrypted(chunk, offset)
+                    val batch = dao.queryFallbackEncryptedAfter(lastId, chunk)
                     if (batch.isEmpty()) break
-                    batch.forEach { e ->
-                        val title = decrypt(e.titleEnc)
-                        val text = decrypt(e.textEnc)
-                        val big = e.bigTextEnc?.let { decrypt(it) }
+                    for (row in batch) {
+                        lastId = row.id
                         try {
-                            dao.update(
-                                e.copy(
-                                    titleEnc = encrypt(title),
-                                    textEnc = encrypt(text),
-                                    bigTextEnc = big?.let { encrypt(it) }
+                            val title = if (row.titleEnc.startsWith(FB_PREFIX)) decrypt(row.titleEnc) else row.titleEnc
+                            val text = if (row.textEnc.startsWith(FB_PREFIX)) decrypt(row.textEnc) else row.textEnc
+                            val big = row.bigTextEnc?.let { if (it.startsWith(FB_PREFIX)) decrypt(it) else it }
+                            if (title == DECRYPT_FAIL || text == DECRYPT_FAIL || big == DECRYPT_FAIL) {
+                                failures++
+                                continue   // 原样保留，下次启动再试，绝不写回占位符
+                            }
+                            val newTitle = if (row.titleEnc.startsWith(FB_PREFIX)) encrypt(title) else row.titleEnc
+                            val newText = if (row.textEnc.startsWith(FB_PREFIX)) encrypt(text) else row.textEnc
+                            val newBig = row.bigTextEnc?.let { if (it.startsWith(FB_PREFIX)) encrypt(big!!) else it }
+                            if (newTitle.startsWith(FB_PREFIX) || newText.startsWith(FB_PREFIX) ||
+                                newBig?.startsWith(FB_PREFIX) == true) {
+                                // Keystore 中途又降级：立刻停，不清状态、不删密钥
+                                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                                    "密文回迁中止：Keystore 再次降级，兜底密钥保留"
                                 )
-                            )
-                        } catch (ignored: Exception) { }
+                                return@launch
+                            }
+                            dao.update(row.copy(titleEnc = newTitle, textEnc = newText, bigTextEnc = newBig))
+                        } catch (ex: Exception) {
+                            failures++
+                            lastError = "回迁单行失败: ${ex.javaClass.simpleName}"
+                        }
                     }
-                    offset += batch.size
                     if (batch.size < chunk) break
                 }
-                try {
-                    XiaodouApp.instance.applicationContext
-                        .getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
-                } catch (ignored: Exception) { }
-                fallbackKeyCache = null
-                fallbackMigrated = true
+                val left = dao.countFallbackEncrypted()
+                if (left == 0 && failures == 0) {
+                    setFallbackPending(false)
+                } else {
+                    com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                        "密文回迁未全成：剩余 $left 行、失败 $failures 行；兜底密钥保留，下次启动继续"
+                    )
+                }
             } catch (e: Exception) {
-                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError("密文回迁: ${e.javaClass.simpleName}")
+                com.xiaodou.notify.util.DiagnosticProbe.onBackgroundError(
+                    "密文回迁中止: ${e.javaClass.simpleName}；兜底密钥保留"
+                )
             }
         }
     }
@@ -232,7 +258,7 @@ object CryptoHelper {
         val dec = decrypt(enc)
         val mode = if (enc.startsWith(FB_PREFIX)) "降级本地密钥（Keystore 不可用）" else "Android Keystore 正常"
         if (dec == token) {
-            "$mode ✅；降级次数=$fallbackCount；最近错误=${lastError.ifBlank { "无" }}"
+            "$mode ✅；降级次数=$fallbackCount；待回迁=${fallbackPending()}；最近错误=${lastError.ifBlank { "无" }}"
         } else {
             "自检异常（解密结果不一致）❌；降级次数=$fallbackCount；最近错误=$lastError"
         }

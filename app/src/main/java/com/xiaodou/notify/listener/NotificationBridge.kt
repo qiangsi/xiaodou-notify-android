@@ -52,19 +52,24 @@ object NotificationBridge {
         return waitUntilGone(key, pkg, id, tag)
     }
 
-    /** 短重试 3 次实查是否真的从通知栏消失 */
+    /**
+     * 短重试 4 次实查是否真的从通知栏消失。
+     * v1.7.33：读不到 activeNotifications（instance 为空、抛异常、返回 null）一律视为
+     * 「无法确认」，返回 false，绝不当成消除成功写「已收纳」。
+     */
     private fun waitUntilGone(
         key: String, pkg: String?, id: Int, tag: String?
     ): Boolean {
-        for (attempt in 0..2) {
-            val stillPosted = try {
-                NotificationMonitorService.instance?.activeNotifications?.any { sbn ->
-                    (key.isNotBlank() && sbn.key == key) ||
-                        (pkg != null && sbn.packageName == pkg && sbn.id == id && sbn.tag == tag)
-                } == true
-            } catch (e: Exception) { false }
+        for (attempt in 0..3) {
+            val service = NotificationMonitorService.instance ?: return false
+            val active = try { service.activeNotifications } catch (e: Exception) { return false }
+                ?: return false
+            val stillPosted = active.any { sbn ->
+                (key.isNotBlank() && sbn.key == key) ||
+                    (pkg != null && sbn.packageName == pkg && sbn.id == id && sbn.tag == tag)
+            }
             if (!stillPosted) return true
-            if (attempt < 2) Thread.sleep(40)
+            if (attempt < 3) Thread.sleep(60)
         }
         return false
     }
@@ -99,8 +104,9 @@ object NotificationBridge {
                 NotificationMonitorService.instance?.activeNotifications?.any { it.key == sysKey } == true
             } catch (e: Exception) { false }
             if (stillPosted) {
-                com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, true, true, "already_in_bar")
-                return RestoreResult(true, true, "already_in_bar", "原通知仍在通知栏")
+                val hasIntent = com.xiaodou.notify.util.RestoredIntentStore.get(sysKey) != null
+                com.xiaodou.notify.util.DiagnosticProbe.onRestore(packageName, hasIntent, true, "already_in_bar")
+                return RestoreResult(true, hasIntent, "already_in_bar", "原通知仍在通知栏")
             }
         }
 
