@@ -407,6 +407,14 @@ class NotificationMonitorService : NotificationListenerService() {
             // FR-H1 滚动清理：最旧优先（v1.7.20 起降频到 5 分钟一次，函数内部自行 countAll）
             try { performRollingCleanup(app) } catch (e: Exception) { }
 
+            // v1.7.31 用户白名单（硬放行）：用户在详情页点「标为正常」即把该应用加入白名单。
+            // 放在所有过滤（营销短信/睡眠静默/收纳模式/智能静音/规则/AI）之前，
+            // 只加密落库，绝不对该应用的任何通知做任何拦截或消除。
+            if (app.prefs.isWhitelisted(pkg)) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "用户白名单（不过滤）"))
+                return@launch
+            }
+
             // v1.6.0 重要通知守护（Pro）：命中守护词的通知强制保留，
             // 跳过规则匹配、AI 打分、智能静音等一切可能误杀的环节。
             // 这是拦截类 App 最大的焦虑点（怕漏重要通知），放在所有过滤之前优先级最高。

@@ -63,6 +63,32 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_EXCLUDE_MODE, true)
         set(value) = sp.edit().putBoolean(KEY_EXCLUDE_MODE, value).apply()
 
+    /**
+     * v1.7.31：用户显式白名单（详情页「标为正常」写入）。
+     * 与「排除应用」分离，且不受情景模式还原影响；命中后穿透所有过滤（营销短信/睡眠静默/
+     * 收纳模式/智能静音/规则/AI），只加密落库、完全不过滤。
+     */
+    var userWhitelist: String
+        get() = sp.getString(KEY_USER_WHITELIST, "") ?: ""
+        set(value) = sp.edit().putString(KEY_USER_WHITELIST, value).apply()
+
+    fun whitelistedPackages(): Set<String> =
+        userWhitelist.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    fun isWhitelisted(pkg: String): Boolean =
+        pkg.isNotBlank() && whitelistedPackages().contains(pkg)
+
+    fun addWhitelisted(pkg: String) {
+        if (pkg.isBlank()) return
+        val set = whitelistedPackages().toMutableSet()
+        if (set.add(pkg)) userWhitelist = set.sorted().joinToString(",")
+    }
+
+    fun removeWhitelisted(pkg: String) {
+        val set = whitelistedPackages().toMutableSet()
+        if (set.remove(pkg)) userWhitelist = set.sorted().joinToString(",")
+    }
+
     // —— FR-H1 历史滚动清理 ——
     /** 保留窗口（天），0=不限 */
     var retainDays: Int
@@ -411,6 +437,7 @@ class Prefs(context: Context) {
         private const val KEY_SHOW_FEEDBACK_NOTICES = "show_feedback_notices"
         private const val KEY_GUIDE_SHOWN = "guide_shown"
         private const val KEY_EXCLUDED = "excluded_apps"
+        private const val KEY_USER_WHITELIST = "user_whitelist_packages"
         private const val KEY_EXCLUDE_MODE = "exclude_no_record"
         private const val KEY_RETAIN_DAYS = "retain_days"
         private const val KEY_MAX_RECORDS = "max_records"

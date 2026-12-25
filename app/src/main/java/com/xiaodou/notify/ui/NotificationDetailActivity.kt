@@ -73,6 +73,7 @@ class NotificationDetailActivity : AppCompatActivity() {
         binding.tvTitle.text = CryptoHelper.decrypt(e.titleEnc)
         binding.tvText.text = CryptoHelper.decrypt(e.textEnc)
         binding.tvResult.text = when {
+            app.prefs.isWhitelisted(e.packageName) -> "用户白名单 · 该应用后续通知不过滤"
             e.result == Result.AI -> "AI 已过滤（${e.filterReason ?: ""}）"
             e.result == Result.RULE -> "规则已处理（${e.filterReason ?: ""}）"
             else -> "已保留" + (e.filterReason?.let { "（$it）" } ?: "")
@@ -94,12 +95,14 @@ class NotificationDetailActivity : AppCompatActivity() {
             app.database.aiFeedbackDao().insert(
                 AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = label)
             )
-            // v1.7.29：「标为正常」同时把当前这条真正重发回通知栏，
-            // 避免用户只点了「标为正常」却看不到这条通知回来，还要再点一次「恢复通知」。
+            // v1.7.31：「标为正常」= 显式加入用户白名单，该应用后续任何通知都不过滤
+            // （穿透营销短信/睡眠静默/收纳模式/智能静音/规则/AI），同时把当前条重发回通知栏。
+            // 「标记为骚扰」则从白名单移除，避免两种显式标记互相矛盾。
             if (label == 0) {
+                app.prefs.addWhitelisted(e.packageName)
                 val title = CryptoHelper.decrypt(e.titleEnc)
-                if (e.result != Result.KEPT) {
-                    dao.update(e.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
+                if (e.result != Result.KEPT || e.filterReason != "用户白名单（不过滤）") {
+                    dao.update(e.copy(result = Result.KEPT, filterReason = "用户白名单（不过滤）"))
                 }
                 val removed = FoldedNoticeStore.remove(this@NotificationDetailActivity, e.appName, title)
                 withContext(Dispatchers.Main) {
@@ -109,6 +112,8 @@ class NotificationDetailActivity : AppCompatActivity() {
                         CryptoHelper.decrypt(e.textEnc), e.appName, e.packageName, e.timestamp, e.sysKey
                     )
                 }
+            } else {
+                app.prefs.removeWhitelisted(e.packageName)
             }
             withContext(Dispatchers.Main) {
                 Toast.makeText(
@@ -128,6 +133,8 @@ class NotificationDetailActivity : AppCompatActivity() {
             val dao = app.database.notificationDao()
             val fb = app.database.aiFeedbackDao()
             // v1.7.27：恢复通知 = 放行该 App 后续通知 + 当前条改回已保留 + 从收纳盒移除 + 重发可点开原 App 的通知
+            // v1.7.31：放行改为显式白名单，不再依赖 AI 学习计数。
+            app.prefs.addWhitelisted(e.packageName)
             if (fb.countByPackage(e.packageName, 0) == 0 && fb.countByPackage(e.packageName, 1) == 0) {
                 fb.insert(AiFeedback(packageName = e.packageName, textEnc = e.textEnc, label = 0))
             }

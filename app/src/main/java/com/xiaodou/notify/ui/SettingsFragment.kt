@@ -312,6 +312,8 @@ class SettingsFragment : Fragment() {
 
         // 排除 App（FR-E8）
         binding.btnExcludeApps.setOnClickListener { showExcludeApps() }
+        // v1.7.31 用户白名单（详情页「标记为正常」写入）：可随时查看与移除
+        binding.btnUserWhitelist.setOnClickListener { showUserWhitelist() }
         binding.switchExcludeMode.isChecked = prefs.excludeNoRecord
         binding.switchExcludeMode.setOnCheckedChangeListener { _, c -> prefs.excludeNoRecord = c }
 
@@ -515,6 +517,29 @@ class SettingsFragment : Fragment() {
                     .show()
             }
         }
+    }
+
+    /** v1.7.31：查看/移除用户白名单（取消勾选即移出白名单，下一条通知恢复过滤） */
+    private fun showUserWhitelist() {
+        val pkgs = app.prefs.whitelistedPackages().sorted()
+        if (pkgs.isEmpty()) {
+            Toast.makeText(requireContext(), R.string.settings_user_whitelist_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pm = requireContext().packageManager
+        val labels = pkgs.map { pkg ->
+            try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
+        }.toTypedArray()
+        val checked = BooleanArray(pkgs.size) { true }
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.settings_user_whitelist)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton(R.string.action_save) { _, _ ->
+                pkgs.forEachIndexed { i, pkg -> if (!checked[i]) app.prefs.removeWhitelisted(pkg) }
+                Toast.makeText(requireContext(), R.string.rule_saved, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     private fun writeCsv(uri: Uri) {

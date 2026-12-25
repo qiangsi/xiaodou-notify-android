@@ -319,6 +319,7 @@ object DiagnosticProbe {
         sb.appendLine("收纳模式：${if (p.inboxMode) "开启（普通通知默认折叠进保护中）" else "关闭"}")
         sb.appendLine("默认短信应用：${try { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) ?: "未识别" } catch (e: Exception) { "不可读" }}")
         sb.appendLine("排除名单：${p.excludedApps.ifBlank { "空" }}（${if (p.excludeNoRecord) "不记录不过滤" else "记录不过滤"}）")
+        sb.appendLine("用户白名单（标为正常·不过滤）：${p.userWhitelist.ifBlank { "空" }}")
         sb.appendLine("加密自检：${try { com.xiaodou.notify.data.CryptoHelper.selfTest() } catch (e: Exception) { "读取失败：${e.javaClass.simpleName}" }}")
         sb.appendLine("落库链路（本次进程）：回调 ${seenCount.get()} 条 / 落库成功 ${recordedCount.get()} 条 / 落库失败 ${recordFailCount.get()} 条；最近错误：${lastRecordError.ifBlank { "无" }}")
         sb.appendLine("历史页渲染（本次进程）：已渲染 ${com.xiaodou.notify.ui.HistoryFragment.lastRenderCount} 条 / 窗口上限 ${com.xiaodou.notify.ui.HistoryFragment.lastRenderLimit} / 最近重算 ${com.xiaodou.notify.ui.HistoryFragment.lastComputeMs} ms")

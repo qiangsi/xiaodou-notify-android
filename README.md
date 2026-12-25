@@ -3,7 +3,7 @@
 **小豆通知是「毛豆通知」的无成就轻量独立版**：通知核心能力完全一致，但移除整套成就系统——没有成就定义、进度记录、达成判定，也没有成就入口。适合只想要安静的通知管家、不需要游戏化激励的用户。
 
 - **技术栈**：Kotlin + Jetpack Room + Material 3 + 协程 + ViewBinding
-- **版本**：**v1.0.30**（versionCode 31）· Google 服务授权通知豁免收纳 + 恢复通知持久化原点击意图并校验上栏 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
+- **版本**：**v1.0.31**（versionCode 32）· 标记为正常即加入用户白名单、该应用后续通知一律不过滤 · 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - **隐私**：通知内容 AES-256-GCM 加密存本地（密钥在 Android Keystore），零上传；唯一外发通道是用户显式配置的 Webhook
 - **包名**：`com.xiaodou.notify`（与毛豆通知不同，可同时安装、数据互不干扰）
 
@@ -35,11 +35,17 @@ XiaodouNotify/
 │   ├── layout/                # 仅基础通知页面（无成就布局）
 │   ├── menu/bottom_nav_menu.xml  # 四个入口，无成就入口
 │   └── values/                # 应用名「小豆通知」，无成就字符串
-├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=31
+├── app/build.gradle.kts       # applicationId=com.xiaodou.notify，versionCode=32
 └── README.md
 ```
 
 ## 更新记录
+
+### v1.0.31 · 标记为正常即加入白名单、不过滤（2026-12-25）
+- 在通知详情页点「标记为正常」现在直接把该应用加入独立的用户白名单（持久化，不与排除应用/情景模式混用）；该应用后续所有通知只加密落库，穿透营销短信、睡眠静默、收纳模式、智能静音、规则与 AI，一律不过滤。
+- 「恢复通知」同样加入白名单；点「标记为骚扰」则从白名单移除。
+- 设置页新增「白名单应用（标为正常）」入口，可查看并取消勾选移除；诊断报告新增白名单清单。
+- 静音铁律不变。versionCode 32，可覆盖安装，数据不丢。
 
 ### v1.0.30 · Google 服务授权通知不再收纳（2026-12-25）
 - Google 服务授权 / 账号安全通知（含 `com.google.android.gms`、Gmail、Play 商店等来源及「Google 服务授权」「Google Account」「Sign in with Google」等中英措辞）纳入 `auth` 豁免，穿透收纳模式、睡眠静默、营销短信收纳、规则与 AI，正常提醒。

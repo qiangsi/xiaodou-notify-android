@@ -64,7 +64,7 @@
     <string name="mark_spam">标记为骚扰</string>
     <string name="mark_normal">标记为正常</string>
     <string name="marked_toast">已标注，模型已更新</string>
-    <string name="marked_normal_toast">已学习：该应用后续通知正常提醒，当前条已恢复到通知栏</string>
+    <string name="marked_normal_toast">已加入白名单：该应用后续通知不再过滤，当前条已恢复到通知栏</string>
     <string name="recalled_notice">该消息已被发送方撤回/删除，此处为送达时的内容快照。</string>
 
     <!-- 规则 -->
@@ -201,6 +201,8 @@
     <string name="settings_inbox_mode">收纳模式（通知栏保持干净）</string>
     <string name="settings_inbox_mode_desc">开启后，除验证码/来电/媒体/常驻和你守护、排除的应用外，所有通知默认折叠进「保护中」汇总，不再逐条出现在通知栏。关闭则只拦截营销骚扰。</string>
     <string name="settings_exclude_apps">排除应用</string>
+    <string name="settings_user_whitelist">白名单应用（标为正常）</string>
+    <string name="settings_user_whitelist_empty">白名单为空：在通知详情页点「标记为正常」即可加入，该应用后续通知一律不过滤</string>
     <string name="settings_exclude_desc">名单内 App 的通知不参与处理</string>
     <string name="settings_exclude_mode">排除的应用仍记录历史</string>
     <string name="settings_reset_model">重置 AI 模型</string>
