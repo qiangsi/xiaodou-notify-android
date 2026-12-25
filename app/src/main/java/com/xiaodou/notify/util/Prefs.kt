@@ -22,7 +22,8 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_DEFAULT_RULES_SEEDED, value).apply()
 
     var aiThreshold: Int
-        get() = sp.getInt(KEY_AI_THRESHOLD, 80)
+        // v1.7.35：阈值下限 50，避免拖到 0 后所有通知被 AI 收纳
+        get() = sp.getInt(KEY_AI_THRESHOLD, 80).coerceIn(50, 100)
         set(value) = sp.edit().putInt(KEY_AI_THRESHOLD, value).apply()
 
     var undoEnabled: Boolean

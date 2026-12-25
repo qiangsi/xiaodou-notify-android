@@ -16,6 +16,7 @@ import com.xiaodou.notify.data.NotificationEntity
 import com.xiaodou.notify.data.Result
 import com.xiaodou.notify.engine.ActionExecutor
 import com.xiaodou.notify.engine.FeedbackNoticeFilter
+import com.xiaodou.notify.engine.LearnPolicy
 import com.xiaodou.notify.engine.FoldedNoticeStore
 import com.xiaodou.notify.engine.MatchContext
 import com.xiaodou.notify.engine.NoticePolicy
@@ -24,6 +25,8 @@ import com.xiaodou.notify.engine.SpamScorer
 import com.xiaodou.notify.util.DiagnosticProbe
 import com.xiaodou.notify.util.ProHelper
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 通知监听服务：产品技术底座。
@@ -50,6 +53,12 @@ class NotificationMonitorService : NotificationListenerService() {
 
         /** 监听服务是否真正连接到系统（以 onListenerConnected 为准）。 */
         val isConnected: Boolean get() = connected
+
+        /**
+         * v1.7.35：per-key 串行锁（striped Mutex，固定 32 槽，不会随通知数量增长）。
+         * 同一 sbn.key 的落库/更新/消除必须串行，避免同 key 更新互相覆盖；不同 key 仍并行。
+         */
+        private val KEY_LOCKS = Array(32) { Mutex() }
 
         /**
          * 读取系统当前实际允许本监听器接收的通知类型（API 33+）。
@@ -169,7 +178,7 @@ class NotificationMonitorService : NotificationListenerService() {
             "com.huawei.mms", "com.android.mms.service", "com.qiku.mms",
             "com.oplus.mms", "com.oneplus.mms", "com.honor.mms", "com.meizu.mms",
             "com.asus.mms", "com.lenovo.mms", "com.transsion.mms", "com.android.sms",
-            "com.truecaller", "com.sec.android.app.sms"
+            "com.sec.android.app.sms"
         )
 
         /** v1.7.32：授权判定统一走全局豁免表 NoticePolicy（纯 Kotlin、可单测） */
@@ -178,8 +187,8 @@ class NotificationMonitorService : NotificationListenerService() {
 
         /**
          * v1.7.34：只认默认短信应用 + 已知 ROM 短信包名精确表。
-         * 删掉 ".mms"/".messaging" 子串启发式与 startsWith(".") 通配，
-         * 避免任意聊天/工具类 App 被误判为短信而绕过用户规则。
+         * v1.7.35：从精确表移除 com.truecaller——它只有被系统设为默认短信应用时才视作短信，
+         * 不再无条件全放行（避免第三方拨号/识别类 App 绕过用户规则）。
          */
         fun isSmsPackage(ctx: Context, pkg: String): Boolean {
             if (pkg in SMS_APP_PACKAGES) return true
@@ -322,6 +331,8 @@ class NotificationMonitorService : NotificationListenerService() {
         // v1.7.32：只在真正要消除通知时保存原 contentIntent（见 dismissVerified），
         // 避免为每条放行通知都缓存他 App 的 PendingIntent 令牌。
         app.appScope.launch {
+            // v1.7.35：同 key 串行，避免同一通知的更新/消除并发互相覆盖
+            KEY_LOCKS[(sbn.key.hashCode() and Int.MAX_VALUE) % KEY_LOCKS.size].withLock {
             // 排除第二档：记录但不过滤，直接落库后返回
             val excludedNoFilter = app.prefs.isExcluded(pkg) && !app.prefs.excludeNoRecord
 
@@ -349,6 +360,11 @@ class NotificationMonitorService : NotificationListenerService() {
                 return@launch // 加密失败：不落库，保护隐私
             }
             val dao = app.database.notificationDao()
+            // v1.7.35：同 key 通知更新（postTime 变化）不重复落库、不重复过滤
+            val already = try {
+                dao.findIdForRemoved(sbn.key, pkg, sbn.postTime).isNotEmpty()
+            } catch (e: Exception) { false }
+            if (already) return@launch
             val id = try {
                 dao.insert(entity)
             } catch (e: Exception) {
@@ -443,15 +459,16 @@ class NotificationMonitorService : NotificationListenerService() {
                 DiagnosticProbe.onSmsDecision(pkg, "smsPkg=true reason=普通短信 -> 正常提醒")
             }
 
-            // 8) 学习放行 / 普通短信放行
-            val normalHits = app.database.aiFeedbackDao().countByPackage(pkg, 0)
-            val spamHits = app.database.aiFeedbackDao().countByPackage(pkg, 1)
-            if (normalHits > 0 && normalHits >= spamHits) {
-                dao.update(saved.copy(result = Result.KEPT, filterReason = "已学习为正常通知（放行）"))
-                return@launch
-            }
-            if (smsPkg) {
-                dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
+            // 8) 学习放行：v1.7.35 改为 30 天窗口 + 最近标注可撤销 + 严格多数，
+            //    不再「一次标正常 => 永久整 App 放行」。普通短信放行后移到规则之后。
+            val feedbackDao = app.database.aiFeedbackDao()
+            val since = System.currentTimeMillis() - LearnPolicy.WINDOW_MS
+            val normalHits = feedbackDao.countByPackageSince(pkg, 0, since)
+            val spamHits = feedbackDao.countByPackageSince(pkg, 1, since)
+            val lastLabel = feedbackDao.lastLabelForPackage(pkg)
+            val lastMarkAt = feedbackDao.lastMarkAtForPackage(pkg) ?: 0L
+            if (LearnPolicy.shouldAllow(normalHits, spamHits, lastLabel, System.currentTimeMillis(), lastMarkAt)) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "近期已学习为正常通知（放行）"))
                 return@launch
             }
 
@@ -496,10 +513,18 @@ class NotificationMonitorService : NotificationListenerService() {
                 return@launch
             }
 
+            // 12.5) v1.7.35：普通短信默认放行，但不再压过用户非 KEEP 规则；
+            //       放在规则之后、AI 之前，AI 打分也不会把普通短信收进收纳盒。
+            if (smsPkg) {
+                dao.update(saved.copy(result = Result.KEPT, filterReason = "短信（正常提醒）"))
+                maybeCodeCopy(app, category, finalTitle, finalText, saved)
+                return@launch
+            }
+
             // 13) AI 打分（FR-A1/A3）：保护类别已在上方提前返回
             if (app.prefs.aiEnabled) {
                 val feedback = app.database.aiFeedbackDao().recent(500)
-                val model = SpamScorer.buildModel(feedback) { CryptoHelper.decrypt(it) }
+                val model = SpamScorer.modelFor(feedback) { CryptoHelper.decrypt(it) }
                 val score = SpamScorer.score(finalTitle, finalText, pkg, model)
                 if (score >= app.prefs.aiThreshold && dismissVerified(dao, sbn, saved, appName, finalTitle, "AI 骚扰 $score%")) {
                     dao.update(saved.copy(result = Result.AI, score = score, filterReason = "AI 判定骚扰 $score%（已收纳）"))
@@ -511,6 +536,7 @@ class NotificationMonitorService : NotificationListenerService() {
             // 14) 验证码复制（FR-E3） / 15) AI 闲置学习
             maybeCodeCopy(app, category, finalTitle, finalText, saved)
             maybeLearn(app)
+            } // withLock（v1.7.35）
         }
     }
 
@@ -594,7 +620,9 @@ class NotificationMonitorService : NotificationListenerService() {
         app.appScope.launch {
             val feedback = app.database.aiFeedbackDao().recent(500)
             if (feedback.size >= 10) {
-                SpamScorer.buildModel(feedback) { CryptoHelper.decrypt(it) }
+                // v1.7.35：不再构建即丢弃（假学习），结果进入 SpamScorer 模型缓存供打分复用
+                val model = SpamScorer.modelFor(feedback) { CryptoHelper.decrypt(it) }
+                android.util.Log.d(TAG, "AI 模型已刷新：样本 ${feedback.size}，偏置 ${model.appSpamBias.size} 个 App，词 ${model.spamTokens.size} 个")
                 app.prefs.lastLearnAt = System.currentTimeMillis()
             }
         }

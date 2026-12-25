@@ -1,10 +1,13 @@
 package com.xiaodou.notify.engine
 
 /**
- * v1.7.33 全局通知优先级 / 豁免表；v1.7.34 收紧可信授权来源前缀。
+ * v1.7.33 全局通知优先级 / 豁免表；v1.7.34 收紧可信授权来源；v1.7.35 删除 apps 通配前缀。
  *
  * 所有会「消除原通知」的环节必须统一查询 [isProtected]，绝不允许绕过本表误杀验证码、
  * 账号授权、来电、媒体播放或常驻通知；只有显式 KEEP 规则与用户白名单可以早于本表放行。
+ *
+ * 可信授权来源采用精确包名表 + Play 服务子模块前缀。未列入的银行/第三方授权通知按普通通知处理，
+ * 可能被收纳盒收起，但不会被静默丢弃；用户可在详情页「标为正常」加入白名单。
  *
  * 纯 Kotlin 无 Android 依赖，便于 JVM 单测覆盖。
  */
@@ -27,6 +30,7 @@ object NoticePolicy {
         "com.github.android", "com.gitlab.android",
         "com.google.android.gms", "com.google.android.gm", "com.android.vending",
         "com.google.android.apps.authenticator2", "com.google.android.apps.restore",
+        "com.google.android.apps.messaging", "com.google.android.apps.photos",
         "com.microsoft.office.outlook", "com.microsoft.office.officehub",
         "com.dropbox.android", "com.twitter.android", "com.linkedin.android",
         "com.tencent.mm", "com.eg.android.AlipayGphone", "com.unionpay",
@@ -35,12 +39,11 @@ object NoticePolicy {
     )
 
     /**
-     * v1.7.34：只放行 Google Play 服务 / 官方 apps 子模块，
-     * 删掉 "com.google." 任意子包通配（第三方可用弱词伪造保护类别，属误放行方向）。
+     * v1.7.35：只放行 Google Play 服务子模块（系统签名），删掉
+     * "com.google.android.apps." 任意子模块前缀——第三方只要包名形似 + 弱词即可升级为
+     * auth 保护类别，属误放行方向。官方 apps 一律走上面的精确表。
      */
-    private val AUTH_PREFIXES = listOf(
-        "com.google.android.gms.", "com.google.android.apps."
-    )
+    private val AUTH_PREFIXES = listOf("com.google.android.gms.")
 
     fun isTrustedAuthPackage(pkg: String): Boolean =
         pkg in AUTH_PACKAGES || AUTH_PREFIXES.any { pkg.startsWith(it) }

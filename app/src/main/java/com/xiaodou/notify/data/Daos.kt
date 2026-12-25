@@ -259,6 +259,17 @@ interface AiFeedbackDao {
     @Query("SELECT * FROM ai_feedback ORDER BY id DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<AiFeedback>
 
+    /** v1.7.35：学习放行只统计 30 天窗口内的标注，不再永久累积 */
+    @Query("SELECT COUNT(*) FROM ai_feedback WHERE packageName = :pkg AND label = :label AND timestamp >= :since")
+    suspend fun countByPackageSince(pkg: String, label: Int, since: Long): Int
+
+    /** 该 App 最近一次标注：标骚扰可立即撤销学习放行 */
+    @Query("SELECT label FROM ai_feedback WHERE packageName = :pkg ORDER BY id DESC LIMIT 1")
+    suspend fun lastLabelForPackage(pkg: String): Int?
+
+    @Query("SELECT MAX(timestamp) FROM ai_feedback WHERE packageName = :pkg")
+    suspend fun lastMarkAtForPackage(pkg: String): Long?
+
     @Query("DELETE FROM ai_feedback")
     suspend fun clearAll()
 }

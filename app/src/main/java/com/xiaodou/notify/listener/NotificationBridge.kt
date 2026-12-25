@@ -316,7 +316,8 @@ object NotificationBridge {
     }
 
     /** 来电式强提醒（FR-R3-7）：全屏 + 持续响铃，尽力而为 */
-    fun showCallStyle(context: Context, title: String, text: String) {
+    fun showCallStyle(context: Context, title: String, text: String): Boolean {
+        return try {
         val fullScreenPi = PendingIntent.getActivity(
             context, 99,
             Intent(context, MainActivity::class.java).putExtra("call_ui", true),
@@ -333,14 +334,17 @@ object NotificationBridge {
             .setOngoing(true)
             .build()
         nm(context).notify("call_ui".hashCode(), n)
+        true
+        } catch (e: Exception) { false }
     }
 
-    fun openNotification(context: Context, packageName: String) {
-        try {
-            val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return
+    fun openNotification(context: Context, packageName: String): Boolean {
+        return try {
+            val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
-        } catch (e: Exception) { }
+            true
+        } catch (e: Exception) { false }
     }
 
     private const val GUARD_NOTIFICATION_ID = 1001

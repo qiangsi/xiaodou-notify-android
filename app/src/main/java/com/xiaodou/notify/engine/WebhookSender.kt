@@ -25,21 +25,22 @@ object WebhookSender {
     }
 
     /**
-     * 发送并重试：仅对 5xx / 网络异常重试，最多 3 次，指数退避。
+     * 发送并重试：仅对 5xx / 网络异常重试，最多 2 次，指数退避。
+     * v1.7.35：由 ActionExecutor 放到后台协程执行，超时收紧到 3 秒，不阻塞过滤链。
      * 4xx（如 URL 错误/鉴权失败）不重试，避免无意义请求。
      */
     fun send(url: String, title: String, text: String, entity: NotificationEntity): Boolean {
         if (url.isBlank()) return false
         val body = buildJson(title, text, entity).toString()
         var attempt = 0
-        while (attempt < 3) {
+        while (attempt < 2) {
             val code = tryPost(url, body)
             if (code in 200..299) return true
             if (code in 400..499) return false // 客户端错误不重试
             attempt++
-            if (attempt < 3) Thread.sleep(500L * (1 shl (attempt - 1))) // 0.5s, 1s
+            if (attempt < 2) Thread.sleep(500L * (1 shl (attempt - 1)))
         }
-        Log.w("XiaodouWebhook", "转发失败：重试 3 次后仍失败")
+        Log.w("XiaodouWebhook", "转发失败：重试 2 次后仍失败")
         return false
     }
 
@@ -48,8 +49,8 @@ object WebhookSender {
         return try {
             conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
